@@ -413,7 +413,7 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    wire needToWait = isLoad | isStore | reg_wbusy;
 `endif
 
-   wire rs1_read_reqd = state[WAIT_INSTR_bit] & !mem_rbusy & rs1_id[4] & mem_rdata[2] & mem_rdata[4:3] != 2'b00; // !(AUIPC, LUI, JAL)
+   wire rs1_read_reqd = state[WAIT_INSTR_bit] & !mem_rbusy & rs1_id[4] & !(mem_rdata[2] & mem_rdata[4:3] != 2'b00); // !(AUIPC, LUI, JAL)
    wire rs2_read_reqd = state[WAIT_INSTR_bit] & !mem_rbusy & rs2_id[4] & mem_rdata[5] & mem_rdata[3:2] == 2'b00; // Store, ALUreg, Branch
    wire rd_write_reqd = writeBack & rd_id[4];
 

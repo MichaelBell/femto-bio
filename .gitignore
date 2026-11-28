@@ -8,3 +8,5 @@ test/results.xml
 *.log
 *_out.config
 *.svf
+AGENTS.md
+.agents/*

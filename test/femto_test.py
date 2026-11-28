@@ -34,17 +34,19 @@ async def apb_read(dut, addr, max_delay=1):
     await ClockCycles(dut.clk, 1)
     dut.penable.value = 1
     await ClockCycles(dut.clk, 1)
+    prdata = dut.prdata.value.to_unsigned()
     delay_count = 1
     await Timer(1, unit="ns")
     while not dut.pready.value and delay_count < max_delay:
         await ClockCycles(dut.clk, 1)
+        prdata = dut.prdata.value.to_unsigned()
         await Timer(1, unit="ns")
         delay_count += 1
     assert dut.pready.value
     dut.psel.value = 0
     dut.penable.value = 0
     dut.pwrite.value = 0
-    return dut.prdata.value
+    return prdata
 
 async def load_program(dut, addr, hex_file):
     even = False
@@ -203,6 +205,110 @@ async def test_mem_access(dut):
         else:
             assert False, "Timeout waiting for gpio_out to become 0"
 
+@cocotb.test()
+async def test_host_event_status(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+
+    dut.rst_n.value = 0
+    dut.paddr.value = 0
+    dut.psel.value = 0
+    dut.penable.value = 0
+    dut.pwrite.value = 0
+    await ClockCycles(dut.clk, 5)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 5)
+
+    empty_events = 0x55000000
+    event_mask = 0xFF000000
+    assert await apb_read(dut, 0x40) & event_mask == empty_events
+
+    for fifo in range(4):
+        full_event = 1 << (25 + 2 * fifo)
+        empty_event = 1 << (24 + 2 * fifo)
+        tx_addr = 0x10 + 4 * fifo
+        rx_addr = 0x20 + 4 * fifo
+        values = [0xF1F00000 | (fifo << 8) | index for index in range(9)]
+
+        # A single entry clears empty while leaving full clear.
+        await apb_write(dut, tx_addr, values[0])
+        expected_status = empty_events & ~empty_event
+        assert await apb_read(dut, 0x40) & event_mask == expected_status
+
+        # Fill the remaining entries and check the full flag.
+        for value in values[1:]:
+            await apb_write(dut, tx_addr, value)
+        expected_status |= full_event
+        assert await apb_read(dut, 0x40) & event_mask == expected_status
+
+        # One pop clears full, and the final pop restores empty.
+        assert await apb_read(dut, rx_addr) == values[0]
+        expected_status &= ~full_event
+        assert await apb_read(dut, 0x40) & event_mask == expected_status
+
+        for value in values[1:]:
+            assert await apb_read(dut, rx_addr) == value
+        assert await apb_read(dut, 0x40) & event_mask == empty_events
+
+    for event in range(24):
+        await apb_write(dut, 0x38, 1 << event)  # Set the event
+        assert await apb_read(dut, 0x40) == (empty_events | ((1 << (event + 1)) - 1))
+
+    for event in range(24):
+        await apb_write(dut, 0x3c, 1 << event)  # Clear the event
+        assert await apb_read(dut, 0x40) == (empty_events | (0xFFFFFF & ~((1 << (event + 1)) - 1)))
+
+@cocotb.test()
+async def test_primes_via_event_fifo(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+
+    dut.rst_n.value = 0
+    dut.paddr.value = 0
+    dut.psel.value = 0
+    dut.penable.value = 0
+    dut.pwrite.value = 0
+    await ClockCycles(dut.clk, 5)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 5)
+
+    # Core 0 generates primes on FIFO 1. Core 1 forwards one value to FIFO 2
+    # for each event 1 notification from the host.
+    await load_program(dut, 0x9000, "../bioasm/primes.hex")
+    await load_program(dut, 0xB000, "../bioasm/event.hex")
+    await apb_write(dut, 0x0, 0x3)
+
+    # Generate an independent reference list for comparison.
+    expected_primes = []
+    candidate = 2
+    while len(expected_primes) < 200:
+        if all(candidate % divisor for divisor in range(2, candidate)):
+            expected_primes.append(candidate)
+        candidate += 1
+
+    for index, expected in enumerate(expected_primes):
+        # Event bit 1 is host-set at EVENT_SET (0x38).
+        await apb_write(dut, 0x38, 1 << 1)
+
+        # FIFO 2's level is bits 11:8 in FLEVEL.
+        for _ in range(30_000):
+            levels = int(await apb_read(dut, 0x0C))
+            if (levels >> 8) & 0xF:
+                break
+        else:
+            assert False, f"Timeout waiting for prime {index + 1} in FIFO 2"
+
+        actual = int(await apb_read(dut, 0x28))
+        assert actual == expected, f"Prime {index + 1}: expected {expected}, got {actual}"
+
+        # Clear is the forwarder's acknowledgement that it wrote FIFO 2.
+        # Wait for it before setting the same event for the next prime.
+        for _ in range(1000):
+            status = int(await apb_read(dut, 0x40))
+            if not status & (1 << 1):
+                break
+        else:
+            assert False, f"Timeout waiting for event 1 to clear after prime {index + 1}"
+
+
 async def expect_byte(dut, uart_byte, tx_pin=None, bit_time=8680):
     if tx_pin is None:
         tx_pin = dut.uart_tx
@@ -253,7 +359,7 @@ async def test_uart_tx_program(dut):
     # Wait for GPIO 3 to go high
     for _ in range(100):
         await ClockCycles(dut.clk, 1)
-        if dut.gpio_out.value == 0x8:  # GPIO 3 corresponds to bit 3
+        if dut.gpio_out.value[3] == 1:  # GPIO 3 corresponds to bit 3
             break
     else:
         assert False, "Timeout waiting for GPIO 3 to go high"
@@ -264,13 +370,81 @@ async def test_uart_tx_program(dut):
     # Wait for GPIO 3 to go low
     for _ in range(1000):
         await ClockCycles(dut.clk, 1)
-        if dut.gpio_out.value == 0:  # GPIO 3 corresponds to bit 3
+        if dut.gpio_out.value[3] == 0:  # GPIO 3 corresponds to bit 3
             break
     else:
         assert False, "Timeout waiting for GPIO 3 to go low"
 
     # Expect UART TX to transmit the byte 0x5A
     await expect_byte(dut, 0x5A)
+
+@cocotb.test()
+async def test_primes_to_uart(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 5)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 5)
+
+    # Core 0 generates primes into FIFO 1; core 1 converts FIFO values to
+    # decimal and sends them on UART TX (GPIO 3).
+    await load_program(dut, 0x9000, "../bioasm/primes.hex")
+    await load_program(dut, 0xB000, "../bioasm/uart_tx_numbers.hex")
+
+    # Set core 1's quantum for 115200 baud at a 50 MHz clock.
+    await apb_write(dut, 0x54, ((50_000_000 * 256) // 115200) << 8)
+
+    # Start both cores together.
+    await apb_write(dut, 0x0, 0x3)
+
+    for _ in range(100):
+        await ClockCycles(dut.clk, 1)
+        if dut.uart_tx.value == 1:
+            break
+    else:
+        assert False, "Timeout waiting for UART TX GPIO to become an output"
+
+    # Synchronize to the first start bit.
+    for _ in range(1000):
+        await ClockCycles(dut.clk, 1)
+        if dut.uart_tx.value == 0:
+            break
+    else:
+        assert False, "Timeout waiting for the first prime on UART"
+
+    # Expect 2 quickly
+    await expect_byte(dut, 0x32, bit_time=8680)
+    for _ in range(1000):
+        await ClockCycles(dut.clk, 1)
+        if dut.uart_tx.value == 0:
+            break
+    else:
+        assert False, "Timeout waiting for the first line feed on UART"
+    await expect_byte(dut, 0xA, bit_time=8680)
+
+    # Wait for primes to be generated
+    for _ in range(50_000):
+        await ClockCycles(dut.clk, 1)
+        if dut.uart_tx.value == 0:
+            break
+    else:
+        assert False, "Timeout waiting for the first odd prime on UART"
+
+    expected_primes = (3, 5, 7, 11, 13, 17, 19, 23, 29, 31)
+    expected_output = "".join(f"{prime}\n" for prime in expected_primes).encode("ascii")
+    for index, byte in enumerate(expected_output):
+        if index:
+            # The transmitter leaves an idle quantum between UART characters.
+            for _ in range(10_000):
+                await ClockCycles(dut.clk, 1)
+                if dut.uart_tx.value == 0:
+                    break
+            else:
+                assert False, f"Timeout waiting for UART byte {index}"
+        print(f"Expecting UART byte {index}: {byte:#04x}")
+        await expect_byte(dut, byte, bit_time=8680)
+
 
 @cocotb.test()
 async def test_uart_rx_program(dut):

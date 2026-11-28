@@ -224,7 +224,7 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter NUM_CORES=2) (
             );
 
             assign host_fifo_wr[k] = config_write & (paddr[14:0] == 15'h0010 + (4 * k));
-            assign host_fifo_rd[k] = config_read & (paddr[14:0] == 15'h0020 + (4 * k));
+            assign host_fifo_rd[k] = config_read & pready & (paddr[14:0] == 15'h0020 + (4 * k));
         end
     endgenerate
 

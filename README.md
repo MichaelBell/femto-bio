@@ -17,3 +17,28 @@ Up to 32 GPIOs can be controlled.
 The IO core is based on RV32E, using a heavily modified FemtoRV quark bicycle core, plus Zbkb extension, with the following quirks:
 - Registers x0-x15 are implemented as normal.  This allows a regular RV32E toolchain to be used to compile programs.
 - Registers x16-x31 are implemented to match [Baochip 1x BIO](https://baochip.github.io/baochip-1x/ch02-00-bio-overview.html#design-of-the-bio).
+
+## Config registers
+
+| Register | Address | Description |
+| -------- | ------- | ----------- |
+| CTRL     | 0x00 (RW) | Bits 3-0 enable BIO cores.  Core is reset when bit is 0. |
+| CONFIG   | 0x04 (R)  | BIO configuration 31-16: RAM size, 15-8: Num cores, 7-0: Version (128). |
+| FLEVEL   | 0x0C (R)  | FIFO levels in 15-12, 11-8, 7-4, 3-0 for FIFOS 3-0. |
+| FIFO_TX0 | 0x10 (W)  | Write (push) FIFO 0 |
+| FIFO_TX1 | 0x14 (W)  | Write (push) FIFO 1 |
+| FIFO_TX2 | 0x18 (W)  | Write (push) FIFO 2 |
+| FIFO_TX3 | 0x1C (W)  | Write (push) FIFO 3 |
+| FIFO_RX0 | 0x20 (R)  | Read (pop) FIFO 0 |
+| FIFO_RX1 | 0x24 (R)  | Read (pop) FIFO 1 |
+| FIFO_RX2 | 0x28 (R)  | Read (pop) FIFO 2 |
+| FIFO_RX3 | 0x2C (R)  | Read (pop) FIFO 3 |
+| EVENT_SET| 0x38 (W)  | 1 bits set the corresponding event bit (23-0). |
+| EVENT_CLR| 0x3C (W)  | 1 bits clear the corresponding event bit (23-0). |
+| EVENT_STATUS | 0x40 (R) | Read event status |
+| QDIV0    | 0x50 (RW) | Quantum divider for BIO core 0. Bits 31-16 are the integer part, 15-8 are fractional. 7-0 are unused. |
+| QDIV1    | 0x54 (RW) | Quantum divider for BIO core 1. Bits 31-16 are the integer part, 15-8 are fractional. 7-0 are unused. |
+| QDIV2    | 0x58 (RW) | Quantum divider for BIO core 2. Bits 31-16 are the integer part, 15-8 are fractional. 7-0 are unused. |
+| QDIV3    | 0x5C (RW) | Quantum divider for BIO core 3. Bits 31-16 are the integer part, 15-8 are fractional. 7-0 are unused. |
+
+Event status bits 31-24 are not configurable as in Baochip BIO, they flag FIFO full (31, 29, 27, 25) and empty (30, 28, 26, 24) for FIFOs 3-0.
