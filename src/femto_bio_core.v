@@ -227,6 +227,7 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
             5'd17: femto_reg_rbusy = femto_reg_rbusy || !fifo_readable[1];
             5'd18: femto_reg_rbusy = femto_reg_rbusy || !fifo_readable[2];
             5'd19: femto_reg_rbusy = femto_reg_rbusy || !fifo_readable[3];
+            5'd30: femto_reg_rbusy = femto_reg_rbusy || ((event_flags & event_mask) == 0);
             default: ;
             endcase
         end
@@ -236,6 +237,7 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
             5'd17: femto_reg_rbusy = femto_reg_rbusy || !fifo_readable[1];
             5'd18: femto_reg_rbusy = femto_reg_rbusy || !fifo_readable[2];
             5'd19: femto_reg_rbusy = femto_reg_rbusy || !fifo_readable[3];
+            5'd30: femto_reg_rbusy = femto_reg_rbusy || ((event_flags & event_mask) == 0);
             default: ;
             endcase
         end
@@ -298,7 +300,7 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
         event_flags_set = 24'b0;
         event_flags_clr = 24'b0;
 
-        if (femto_rd_write)
+        if (femto_rd_write || femto_rd_write_waiting)
         case (femto_rd_id)
             // x16-x19 - FIFO write
             5'd16: fifo_wr = 4'b0001;

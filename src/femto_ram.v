@@ -45,6 +45,11 @@ module internal_ram #(parameter RAM_WIDTH=11) (
     gf180mcu_as_sc_mcu7t3v3__dlybuff_2 i_cen_delay (
         .A(!rst_n), .Y(cen));
 
+    // GWEN has a long hold time requirement, so buffer the write enable signals on the negative edge of the clock
+    reg [1:0] gwen;
+    always @(negedge clk) gwen[0] <= ~wen[0];
+    always @(negedge clk) gwen[1] <= ~wen[1];
+    
     generate
         if (RAM_WIDTH == 11) begin : ram1024
             gf180mcu_ocd_ip_sram__sram1024x8m8wm1 sram_0 (
@@ -55,7 +60,7 @@ module internal_ram #(parameter RAM_WIDTH=11) (
 
                 .CLK  (clk),
                 .CEN  (cen),
-                .GWEN (~wen[0]),
+                .GWEN (gwen[0]),
                 .WEN  (8'b0),
                 .A    (addr),
                 .D    (data_in[7:0]),
@@ -70,7 +75,7 @@ module internal_ram #(parameter RAM_WIDTH=11) (
 
                 .CLK  (clk),
                 .CEN  (cen),
-                .GWEN (~wen[1]),
+                .GWEN (gwen[1]),
                 .WEN  (8'b0),
                 .A    (addr),
                 .D    (data_in[15:8]),
@@ -86,7 +91,7 @@ module internal_ram #(parameter RAM_WIDTH=11) (
 
                 .CLK  (clk),
                 .CEN  (cen),
-                .GWEN (~wen[0]),
+                .GWEN (gwen[0]),
                 .WEN  (8'b0),
                 .A    (addr),
                 .D    (data_in[7:0]),
@@ -101,7 +106,7 @@ module internal_ram #(parameter RAM_WIDTH=11) (
 
                 .CLK  (clk),
                 .CEN  (cen),
-                .GWEN (~wen[1]),
+                .GWEN (gwen[1]),
                 .WEN  (8'b0),
                 .A    (addr),
                 .D    (data_in[15:8]),

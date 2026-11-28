@@ -50,7 +50,7 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter NUM_CORES=2) (
     reg [31:0] gpio_data_oe;
     reg [31:0] gpio_mask_oe;
 
-    reg [31:0] fifo_wdata;
+    reg [31:0] fifo_wdata [3:0];
     reg [3:0] fifo_wr;
     reg [3:0] fifo_rd;
     wire [31:0] fifo_rdata [3:0];
@@ -142,14 +142,8 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter NUM_CORES=2) (
     endgenerate
 
     always @(*) begin
-        fifo_wdata = pwdata;
-        fifo_wr = host_fifo_wr;
         fifo_rd = host_fifo_rd;
         for (i = NUM_CORES-1; i >= 0; i = i - 1) begin
-            if (fifo_wr_core[i] != 4'b0) begin
-                fifo_wdata = fifo_wdata_core[i];
-                fifo_wr = fifo_wr_core[i];
-            end
             fifo_rd = fifo_rd | fifo_rd_core[i];
         end
     end
@@ -211,10 +205,21 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter NUM_CORES=2) (
     
     generate
         for(k = 0; k < 4; k = k + 1) begin: fifos
+            always @(*) begin
+                fifo_wdata[k] = pwdata;
+                fifo_wr[k] = host_fifo_wr[k];
+                for (i = NUM_CORES-1; i >= 0; i = i - 1) begin
+                    if (fifo_wr_core[i][k]) begin
+                        fifo_wdata[k] = fifo_wdata_core[i];
+                        fifo_wr[k] = 1;
+                    end
+                end
+            end
+
             regfifo regfifo(
                 .reset(~rst_n),
                 .aclk(clk),
-                .wdata(fifo_wdata),
+                .wdata(fifo_wdata[k]),
                 .we(fifo_wr[k]),
                 .writable(fifo_writable[k]),
                 .re(fifo_rd[k]),

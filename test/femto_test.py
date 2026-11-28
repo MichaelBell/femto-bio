@@ -6,6 +6,16 @@ from cocotb.triggers import ClockCycles, Timer, FallingEdge, RisingEdge
 from cocotb.utils import get_sim_time
 from cocotb.types import LogicArray
 
+async def reset(dut):
+    dut.rst_n.value = 0
+    dut.paddr.value = 0
+    dut.psel.value = 0
+    dut.penable.value = 0
+    dut.pwrite.value = 0
+    await ClockCycles(dut.clk, 5)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 5)
+
 async def apb_write(dut, addr, data, max_delay=1):
     dut.paddr.value = addr
     dut.psel.value = 1
@@ -36,11 +46,9 @@ async def apb_read(dut, addr, max_delay=1):
     await ClockCycles(dut.clk, 1)
     prdata = dut.prdata.value.to_unsigned()
     delay_count = 1
-    await Timer(1, unit="ns")
     while not dut.pready.value and delay_count < max_delay:
         await ClockCycles(dut.clk, 1)
         prdata = dut.prdata.value.to_unsigned()
-        await Timer(1, unit="ns")
         delay_count += 1
     assert dut.pready.value
     dut.psel.value = 0
@@ -64,11 +72,7 @@ async def load_program(dut, addr, hex_file):
 async def test_start(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 5)
-    dut.rst_n.value = 1
-
-    await ClockCycles(dut.clk, 5)
+    await reset(dut)
 
     # Enable the core
     await apb_write(dut, 0x0, 0x1)
@@ -147,11 +151,7 @@ async def test_start(dut):
 async def test_mem_access(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 5)
-    dut.rst_n.value = 1
-
-    await ClockCycles(dut.clk, 5)
+    await reset(dut)
 
     assert await apb_read(dut, 0x0) == 0
     assert await apb_read(dut, 0x4) == 0x08000280 # Default config 2kB, 2 cores
@@ -170,7 +170,7 @@ async def test_mem_access(dut):
     assert await apb_read(dut, 0x40) == 0x55000000
 
     await apb_write(dut, 0x9100, 0x12345678, 2)
-    assert await apb_read(dut, 0x9100, 2) == 0x12345678
+    assert await apb_read(dut, 0x9100, 3) == 0x12345678
 
     # Start program
     await apb_write(dut, 0x0, 0x1)
@@ -209,14 +209,7 @@ async def test_mem_access(dut):
 async def test_host_event_status(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
-    dut.rst_n.value = 0
-    dut.paddr.value = 0
-    dut.psel.value = 0
-    dut.penable.value = 0
-    dut.pwrite.value = 0
-    await ClockCycles(dut.clk, 5)
-    dut.rst_n.value = 1
-    await ClockCycles(dut.clk, 5)
+    await reset(dut)
 
     empty_events = 0x55000000
     event_mask = 0xFF000000
@@ -261,14 +254,7 @@ async def test_host_event_status(dut):
 async def test_primes_via_event_fifo(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
-    dut.rst_n.value = 0
-    dut.paddr.value = 0
-    dut.psel.value = 0
-    dut.penable.value = 0
-    dut.pwrite.value = 0
-    await ClockCycles(dut.clk, 5)
-    dut.rst_n.value = 1
-    await ClockCycles(dut.clk, 5)
+    await reset(dut)
 
     # Core 0 generates primes on FIFO 1. Core 1 forwards one value to FIFO 2
     # for each event 1 notification from the host.
@@ -295,6 +281,10 @@ async def test_primes_via_event_fifo(dut):
                 break
         else:
             assert False, f"Timeout waiting for prime {index + 1} in FIFO 2"
+
+        # Ensure that one event = one item in FIFO 2        
+        await ClockCycles(dut.clk, 100)
+        assert ((levels >> 8) & 0xF) == 1
 
         actual = int(await apb_read(dut, 0x28))
         assert actual == expected, f"Prime {index + 1}: expected {expected}, got {actual}"
@@ -341,11 +331,7 @@ async def send_byte(dut, val, rx_pin=None, bit_time=8680):
 async def test_uart_tx_program(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 5)
-    dut.rst_n.value = 1
-
-    await ClockCycles(dut.clk, 5)
+    await reset(dut)
 
     # Load UART TX program into core 0
     await load_program(dut, 0x9000, "../bioasm/uart_tx.hex")
@@ -382,10 +368,7 @@ async def test_uart_tx_program(dut):
 async def test_primes_to_uart(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 5)
-    dut.rst_n.value = 1
-    await ClockCycles(dut.clk, 5)
+    await reset(dut)
 
     # Core 0 generates primes into FIFO 1; core 1 converts FIFO values to
     # decimal and sends them on UART TX (GPIO 3).
@@ -451,11 +434,7 @@ async def test_uart_rx_program(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
     dut.gpio_in.value = 0
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 5)
-    dut.rst_n.value = 1
-
-    await ClockCycles(dut.clk, 5)
+    await reset(dut)
 
     # Load UART RX program into core 0
     await load_program(dut, 0x9000, "../bioasm/uart_rx.hex")
