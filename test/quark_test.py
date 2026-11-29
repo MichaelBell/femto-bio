@@ -410,7 +410,7 @@ async def test_random_instructions_low_regs(dut):
             insn = random.choice(insns)()
             insn.randomize(RV32E)
             model.issue(insn)
-            print(f"{insn} = {model.state.intreg[insn.rd].unsigned() if hasattr(insn, 'rd') else 'N/A'}, PC {model.state.pc.unsigned()}")
+            #print(f"{insn} = {model.state.intreg[insn.rd].unsigned() if hasattr(insn, 'rd') else 'N/A'}, PC {model.state.pc.unsigned()}")
 
             dut.mem_rdata.value = insn.encode()
             await ClockCycles(dut.clk, 2)

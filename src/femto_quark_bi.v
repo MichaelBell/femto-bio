@@ -35,7 +35,10 @@
 `define NRV_ABI      "ilp32"
 `define NRV_OPTIMIZE "-Os"
 
+// Keep the original module name in the BIO-specific source file.
+/* verilator lint_off DECLFILENAME */
 module FemtoRV32 #(parameter PC_WIDTH=11) (
+/* verilator lint_on DECLFILENAME */
    input         clk,
    input         resetn,     // set to 0 to reset the processor
 
@@ -68,9 +71,25 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    parameter RESET_ADDR       = 0;
    parameter ADDR_WIDTH       = 32;
 
+   localparam FETCH_INSTR_bit     = 0;
+   localparam WAIT_INSTR_bit      = 1;
+   localparam EXECUTE_bit         = 2;
+   localparam WAIT_ALU_OR_MEM_bit = 3;
+   localparam NB_STATES           = 4;
+
+   localparam FETCH_INSTR     = 1 << FETCH_INSTR_bit;
+   localparam WAIT_INSTR      = 1 << WAIT_INSTR_bit;
+   localparam EXECUTE         = 1 << EXECUTE_bit;
+   localparam WAIT_ALU_OR_MEM = 1 << WAIT_ALU_OR_MEM_bit;
+
+   (* onehot *)
+   reg [NB_STATES-1:0] state;
+
    /***************************************************************************/
    // Instruction decoding.
    /***************************************************************************/
+
+   reg [31:2] instr; // Latched instruction. RV32I ignores bits 0 and 1 here.
 
    // Extracts rd,rs1,rs2,funct3,imm and opcode from instruction.
    // Reference: Table page 104 of:
@@ -118,7 +137,11 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
 
    wire [31:0] rs1_reg_data;
    wire [31:0] rs2_reg_data;
-   
+
+   // Register write-back enable.
+   wire writeBack = ~(isBranch | isStore) &
+                    (state[EXECUTE_bit] | state[WAIT_ALU_OR_MEM_bit]);
+
    femto_reg_file i_reg_file (
        .clk(clk),
        .rst_n(resetn),
@@ -273,8 +296,6 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    /***************************************************************************/
 
    reg  [PC_WIDTH-1:0] PC;   // The program counter.
-   reg  [31:2] instr;        // Latched instruction. Note that bits 0 and 1 are
-                             // ignored (not used in RV32I base instr set).
 
 `ifdef SIM
    wire [31:0] debug_instr = {instr, 2'b11};
@@ -291,6 +312,7 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    // Destination of load/store comes from the adder
    wire [ADDR_WIDTH-1:0] loadstore_addr = aluPlus[ADDR_WIDTH-1:0];
 
+   wire jumpToPCplusImm = isJAL | isJALR | (isBranch & predicate);
    wire [PC_WIDTH-1:0] PC_new =
       isJALR           ? {aluPlus[PC_WIDTH-1:2],2'b00} :  // Force restrict PC to be a multiple of 4
       jumpToPCplusImm  ? {PCplusImm[PC_WIDTH-1:2],2'b00} :
@@ -300,21 +322,6 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    wire fetch_at_pc = state[WAIT_INSTR_bit] | state[FETCH_INSTR_bit];
    wire fetch_at_next_pc = (state[EXECUTE_bit] | state[WAIT_ALU_OR_MEM_bit]) & !isMem;
    assign mem_addr = fetch_at_pc ? PC : fetch_at_next_pc ? PC_new : loadstore_addr;
-
-   /***************************************************************************/
-   // The value written back to the register file.
-   /***************************************************************************/
-
-   wire high_reg_load = isLoad & rd_id[4];
-   wire use_saved_load = high_reg_load && was_rd_write;
-   assign rd_wdata  =
-      (isLUI               ? Uimm       : 32'b0) |  // LUI
-      (isALU               ? aluOut     : 32'b0) |  // ALUreg, ALUimm
-      (isAUIPC             ? PCplusImm  : 32'b0) |  // AUIPC
-      (isJALR   | isJAL    ? PCplus4    : 32'b0) |  // JAL, JALR
-      (isLoad && !use_saved_load ? LOAD_data : 32'b0) |
-      (use_saved_load            ? rs2       : 32'b0);
-
    /* verilator lint_on WIDTH */
 
 
@@ -334,6 +341,12 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    // LOAD, in addition to funct3[1:0], LOAD depends on:
    // - funct3[2] (instr[14]): 0->do sign expansion   1->no sign expansion
 
+   wire [15:0] LOAD_halfword =
+	       loadstore_addr[1] ? mem_rdata[31:16] : mem_rdata[15:0];
+
+   wire  [7:0] LOAD_byte =
+	       loadstore_addr[0] ? LOAD_halfword[15:8] : LOAD_halfword[7:0];
+
    wire LOAD_sign =
 	!instr[14] & (mem_byteAccess ? LOAD_byte[7] : LOAD_halfword[15]);
 
@@ -341,12 +354,6 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
          mem_byteAccess ? {{24{LOAD_sign}},     LOAD_byte} :
      mem_halfwordAccess ? {{16{LOAD_sign}}, LOAD_halfword} :
                           mem_rdata ;
-
-   wire [15:0] LOAD_halfword =
-	       loadstore_addr[1] ? mem_rdata[31:16] : mem_rdata[15:0];
-
-   wire  [7:0] LOAD_byte =
-	       loadstore_addr[0] ? LOAD_halfword[15:8] : LOAD_halfword[7:0];
 
    // STORE
 
@@ -374,29 +381,26 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
               4'b1111;
 
    /*************************************************************************/
-   // And, last but not least, the state machine.
+   // The value written back to the register file.
    /*************************************************************************/
 
-   localparam FETCH_INSTR_bit     = 0;
-   localparam WAIT_INSTR_bit      = 1;
-   localparam EXECUTE_bit         = 2;
-   localparam WAIT_ALU_OR_MEM_bit = 3;
-   localparam NB_STATES           = 4;
+   reg was_rd_write;
+   wire high_reg_load = isLoad & rd_id[4];
+   wire use_saved_load = high_reg_load && was_rd_write;
+   assign rd_wdata  =
+      (isLUI               ? Uimm       : 32'b0) |  // LUI
+      (isALU               ? aluOut     : 32'b0) |  // ALUreg, ALUimm
+      (isAUIPC             ? PCplusImm  : 32'b0) |  // AUIPC
+      (isJALR   | isJAL    ? {{(32-PC_WIDTH){1'b0}}, PCplus4} : 32'b0) | // JAL, JALR
+      (isLoad && !use_saved_load ? LOAD_data : 32'b0) |
+      (use_saved_load            ? rs2       : 32'b0);
 
-   localparam FETCH_INSTR     = 1 << FETCH_INSTR_bit;
-   localparam WAIT_INSTR      = 1 << WAIT_INSTR_bit;
-   localparam EXECUTE         = 1 << EXECUTE_bit;
-   localparam WAIT_ALU_OR_MEM = 1 << WAIT_ALU_OR_MEM_bit;
-
-   (* onehot *)
-   reg [NB_STATES-1:0] state;
+   /*************************************************************************/
+   // The state machine.
+   /*************************************************************************/
 
    // The signals (internal and external) that are determined
    // combinatorially from state and other signals.
-
-   // register write-back enable.
-   wire writeBack = ~(isBranch | isStore ) &
-                    (state[EXECUTE_bit] | state[WAIT_ALU_OR_MEM_bit]);
 
    // The memory transaction activate signals.
    assign mem_rstrb = (state[EXECUTE_bit] & ~isStore) | state[FETCH_INSTR_bit];
@@ -408,7 +412,6 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    assign mem_mask = {4{~isActiveMem}} | loadstore_mask;
    assign mem_half = isActiveMem & !instr[13];
 
-   wire jumpToPCplusImm = isJAL | isJALR | (isBranch & predicate);
 `ifdef NRV_IS_IO_ADDR
    wire needToWait = isLoad | (isStore & `NRV_IS_IO_ADDR(mem_addr)) | reg_wbusy;
 `else
@@ -423,7 +426,6 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
 
    reg was_rs1_read;
    reg was_rs2_read;
-   reg was_rd_write;
    always @(posedge clk) begin
       if(!resetn) begin
          was_rs1_read <= 1'b0;

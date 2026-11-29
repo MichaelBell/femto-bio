@@ -9,7 +9,9 @@
 
 `ifndef SYNTH_FPGA
 
+/* verilator lint_off DECLFILENAME */
 module femto_register (
+/* verilator lint_on DECLFILENAME */
     input  wire clk,
     input  wire rst,
     input  wire [31:0] wdata,
@@ -55,6 +57,7 @@ module femto_reg_file (
 
 `ifdef SYNTH_FPGA
 
+    wire unused_rst_n = rst_n;
     reg [31:0] registerFile [15:0];
 
     always @(posedge clk) begin

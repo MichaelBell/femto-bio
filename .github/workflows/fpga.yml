@@ -1,0 +1,52 @@
+name: FPGA build
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          # Keep the toolchain version fixed for comparisons across runs.
+          version: '2026-11-29'
+          github-token: ${{ github.token }}
+      - name: Build ECP5 bitstream
+        run: |
+          make -C fpga || {
+            tail -n 40 fpga/yosys.log fpga/nextpnr.log || true
+            exit 1
+          }
+      - name: Summarize FPGA metrics
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import re
+          from pathlib import Path
+
+          yosys_log = Path('fpga/yosys.log').read_text()
+          _, section, hierarchy = yosys_log.rpartition('=== design hierarchy ===')
+          cells = {
+              cell: count
+              for count, cell in re.findall(r'^\s*(\d+)\s+(TRELLIS_FF|LUT4)\s*$', hierarchy, re.M)
+          }
+          if not section or cells.keys() != {'TRELLIS_FF', 'LUT4'}:
+              raise SystemExit('Missing flip-flop or LUT count in the final Yosys design hierarchy')
+
+          # nextpnr reports the board clock after placement and again after routing.
+          nextpnr_log = Path('fpga/nextpnr.log').read_text()
+          frequencies = re.findall(r"^Info: Max frequency for clock '[^']+': ([\d.]+) MHz", nextpnr_log, re.M)
+          if not frequencies:
+              raise SystemExit('Missing clock frequency in the nextpnr log')
+
+          print('## ECP5 build metrics\n')
+          print('| Flip-flops (`TRELLIS_FF`) | LUTs (`LUT4`) | Routed Fmax (MHz) |')
+          print('| ---: | ---: | ---: |')
+          print(f"| {cells['TRELLIS_FF']} | {cells['LUT4']} | {frequencies[-1]} |")
+          PY

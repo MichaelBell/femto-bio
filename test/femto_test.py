@@ -616,7 +616,7 @@ async def test_primes_to_uart(dut):
                     break
             else:
                 assert False, f"Timeout waiting for UART byte {index}"
-        print(f"Expecting UART byte {index}: {byte:#04x}")
+        #print(f"Expecting UART byte {index}: {byte:#04x}")
         await expect_byte(dut, byte, bit_time=8680)
 
 

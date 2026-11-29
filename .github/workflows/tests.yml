@@ -37,6 +37,7 @@ jobs:
           print('## RTL test results\n')
           print('| Suite | Passed | Failed | Skipped |')
           print('| --- | ---: | ---: | ---: |')
+          total_failed = 0
           for suite in ('femto', 'quark', 'ram'):
               report = Path('test/sim_build') / f'test_{suite}' / 'results.xml'
               try:
@@ -45,8 +46,12 @@ jobs:
                   print(f'| {suite} | No readable report | | |')
                   continue
               failed = sum(case.find('failure') is not None or case.find('error') is not None for case in cases)
+              total_failed += failed
               skipped = sum(case.find('skipped') is not None for case in cases)
               print(f'| {suite} | {len(cases) - failed - skipped} | {failed} | {skipped} |')
+
+          if total_failed:
+              raise SystemExit(1)
           PY
       - name: Upload test results
         if: ${{ !cancelled() }}

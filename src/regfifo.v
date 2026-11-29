@@ -63,7 +63,6 @@ wire          replace;
 reg     [2:0] produce;
 reg     [2:0] consume;
 reg     [2:0] wrport_adr;
-wire   [31:0] wrport_dat_r;
 wire          wrport_we;
 wire   [31:0] wrport_dat_w;
 wire          do_read;
@@ -149,21 +148,18 @@ end
 //------------------------------------------------------------------------------
 // Memory storage: 8-words x 32-bit
 //------------------------------------------------------------------------------
-// Port 0 | Read: Sync  | Write: Sync | Mode: Read-First  | Write-Granularity: 32
+// Port 0 | Read: ----  | Write: Sync | Write-Granularity: 32
 // Port 1 | Read: Sync  | Write: ---- |
 reg [31:0] storage[0:7];
-reg [31:0] storage_dat0;
 reg [31:0] storage_dat1;
 always @(posedge aclk_clk) begin
 	if (wrport_we)
 		storage[wrport_adr] <= wrport_dat_w;
-	storage_dat0 <= storage[wrport_adr];
 end
 always @(posedge aclk_clk) begin
 	if (rdport_re)
 		storage_dat1 <= storage[rdport_adr];
 end
-assign wrport_dat_r = storage_dat0;
 assign rdport_dat_r = storage_dat1;
 
 

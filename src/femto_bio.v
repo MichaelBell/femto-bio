@@ -17,7 +17,7 @@
 // 0xE000 - 0xEFFF: Core 3 config
 // 0xF000 - 0xFFFF: Core 3 memory
 
-module femto_bio #(parameter RAM_WIDTH=11, parameter NUM_CORES=2) (
+module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     `ifdef USE_POWER_PINS_FOR_RAM
     inout  wire VDD,
     inout  wire VSS,
@@ -50,7 +50,6 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter NUM_CORES=2) (
     reg [31:0] gpio_data_oe;
     reg [31:0] gpio_mask_oe;
 
-    reg [3:0] fifo_wr;
     reg [3:0] fifo_rd;
     wire [31:0] fifo_rdata [3:0];
     wire [3:0] fifo_readable;
@@ -253,7 +252,7 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter NUM_CORES=2) (
     assign prdata = prdata_r;
 
     wire [15:0] ram_size = 1 << RAM_WIDTH;
-    wire [7:0] num_cores = NUM_CORES;
+    wire [7:0] num_cores = NUM_CORES[7:0];
     always @(*) begin
         case (paddr[14:0])
             /* verilator lint_off WIDTHEXPAND */

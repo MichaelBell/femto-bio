@@ -6,7 +6,9 @@
 `default_nettype none
 
 // 16-bit wide RAM with single read/write port, byte enables on write
+/* verilator lint_off DECLFILENAME */
 module internal_ram #(parameter RAM_WIDTH=11) (
+/* verilator lint_on DECLFILENAME */
     `ifdef USE_POWER_PINS_FOR_RAM
     inout  wire VDD,
     inout  wire VSS,
@@ -21,6 +23,7 @@ module internal_ram #(parameter RAM_WIDTH=11) (
 );
 
 `ifdef SYNTH_FPGA
+    wire unused_rst_n = rst_n;
     reg [15:0] ram [0:(1<<(RAM_WIDTH-1))-1];
 
 `ifdef INIT_FILENAME
@@ -190,8 +193,8 @@ module femto_ram #(parameter RAM_WIDTH=11) (
 
     wire [RAM_WIDTH-2:0] low_ram_addr = {addr[RAM_WIDTH-1:2], 1'b0};
     wire [RAM_WIDTH-2:0] high_ram_addr = {addr[RAM_WIDTH-1:2], 1'b1};
-    wire [RAM_WIDTH-2:0] half_ram_addr = addr[1] ? high_ram_addr : low_ram_addr;
     wire [RAM_WIDTH-1:2] next_cache_addr = addr[RAM_WIDTH-1:2] + 1;
+    wire unused_addr_bit = addr[0];
 
     always @(*) begin
         ram_wen = 2'b00;

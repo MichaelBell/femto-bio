@@ -17,7 +17,10 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
     input core_enable,
 
     // APB interface
+    // The RAM window mirrors addresses above the implemented RAM size.
+    /* verilator lint_off UNUSEDSIGNAL */
     input  [12:0] paddr,
+    /* verilator lint_on UNUSEDSIGNAL */
     input         psel,
     input         penable,
     input         pwrite,
@@ -50,7 +53,8 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
 
 );
 
-    wire [31:0] femto_addr;
+    wire [RAM_WIDTH-1:0] femto_addr;
+    wire [31:RAM_WIDTH] unused_femto_addr_hi;
     wire [31:0] femto_wdata;
     wire [31:0] femto_rdata;
     wire  [3:0] femto_mask;
@@ -97,7 +101,7 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
         .clk(clk),
         .resetn(rst_n & core_enable),
 
-        .mem_addr(femto_addr),
+        .mem_addr({unused_femto_addr_hi, femto_addr}),
         .mem_wdata(femto_wdata),
         .mem_wstrb(femto_wstrb),
         .mem_mask(femto_mask),
@@ -137,7 +141,7 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
         .core_rinstr(femto_rinstr),
         .core_wstrb(femto_wstrb),
         .core_mask(femto_mask),
-        .core_addr(femto_addr[RAM_WIDTH-1:0]),
+        .core_addr(femto_addr),
         .core_half(femto_half),
         .core_rbusy(femto_rbusy),
         .core_wbusy(femto_wbusy),

@@ -1,1 +1,1 @@
-verilator --lint-only -DSYNTH_FPGA *.v
+verilator --lint-only -Wall -DSYNTH_FPGA *.v

@@ -95,13 +95,10 @@ module femto_ram_mux #(parameter RAM_WIDTH=11) (
     end
 
     reg apb_in_progress;
-    reg psel_r;
     always @(posedge clk) begin
         if (~rst_n) begin
             apb_in_progress <= 0;
-            psel_r <= 0;
         end else begin
-            psel_r <= psel;
             if (!sel_core & psel & penable & !apb_in_progress) begin
                 apb_in_progress <= 1;
             end else if (!(ram_rbusy | ram_wbusy)) begin
