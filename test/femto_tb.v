@@ -21,6 +21,16 @@ module tb ();
     wire [31:0] prdata;
     wire pready;
     wire pslverr;
+
+    reg apb_complete;
+    reg apb_error;
+    reg [31:0] apb_read_data;
+
+    always @(posedge clk) begin
+        apb_complete <= psel && penable && pready;
+        apb_error <= pslverr;
+        apb_read_data <= prdata;
+    end
     
     femto_bio dut (
         .clk(clk),

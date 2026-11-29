@@ -224,6 +224,69 @@ async def test_mem_access(dut):
             assert False, "Timeout waiting for gpio_out to become 0"
 
 @cocotb.test()
+@cocotb.parametrize(back_to_back=[False, True])
+async def test_apb_valid_cycles(dut, back_to_back):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    await Timer(1, unit="ns")
+
+    first_word, second_word, third_word = 0x11, 0x22, 0x33
+    ram0, ram1 = 0x12345678, 0xABCDEF01
+    # Address, optional write data, expected read data.
+    transfers = [
+        (0x0010, first_word, None),
+        (0x0010, second_word, None),
+        (0x8100, ram0, None),
+        (0xA100, ram1, None),
+        (0x8100, None, ram0),
+        (0xA100, None, ram1),
+        (0x0010, third_word, None),
+        (0x0020, None, first_word),
+        (0x0020, None, second_word),
+        (0x0020, None, third_word),
+        (0x000C, None, 0),  # Every FIFO write and pop happened once.
+    ]
+
+    for addr, write_data, expected in transfers:
+        # Set up immediately after the previous completion or idle edge.
+        dut.psel.value = 1
+        dut.penable.value = 0
+        dut.paddr.value = addr
+        dut.pwrite.value = write_data is not None
+        dut.pwdata.value = write_data if write_data is not None else 0
+        await RisingEdge(dut.clk)
+        await Timer(1, unit="ns")
+        assert dut.apb_complete.value == 0, f"APB completion in setup for {addr:#06x}"
+
+        dut.penable.value = 1
+        # Hold the request through wait states. The bench samples the response
+        # on the rising edge, before the slave advances to its next state.
+        for wait_cycles in range(6):
+            await RisingEdge(dut.clk)
+            await Timer(1, unit="ns")
+            if dut.apb_complete.value:
+                break
+        else:
+            assert False, f"APB access to {addr:#06x} did not complete"
+
+        assert dut.apb_error.value == 0, f"APB error for {addr:#06x}"
+        assert (wait_cycles > 0) == (addr >= 0x8000), f"{addr:#06x} had {wait_cycles} wait cycles"
+        if write_data is None:
+            actual = dut.apb_read_data.value.to_unsigned()
+            assert actual == expected, f"Read {actual:#010x} from {addr:#06x}, expected {expected:#010x}"
+
+        if not back_to_back:
+            dut.psel.value = 0
+            dut.penable.value = 0
+            await RisingEdge(dut.clk)
+            await Timer(1, unit="ns")
+            assert dut.apb_complete.value == 0, "APB completion in idle"
+
+    dut.psel.value = 0
+    dut.penable.value = 0
+
+
+@cocotb.test()
 async def test_apb_address_errors(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     await reset(dut)
