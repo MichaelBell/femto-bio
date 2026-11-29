@@ -1,0 +1,58 @@
+name: RTL tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iverilog binutils-riscv64-unknown-elf
+          python -m pip install -r test/requirements.txt
+      - name: Run RTL tests
+        run: >-
+          make -C test
+          AS=riscv64-unknown-elf-as
+          LD='riscv64-unknown-elf-ld -m elf32lriscv'
+          OBJCOPY=riscv64-unknown-elf-objcopy
+      - name: Summarize test results
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          print('## RTL test results\n')
+          print('| Suite | Passed | Failed | Skipped |')
+          print('| --- | ---: | ---: | ---: |')
+          for suite in ('femto', 'quark', 'ram'):
+              report = Path('test/sim_build') / f'test_{suite}' / 'results.xml'
+              try:
+                  cases = ElementTree.parse(report).findall('.//testcase')
+              except (OSError, ElementTree.ParseError):
+                  print(f'| {suite} | No readable report | | |')
+                  continue
+              failed = sum(case.find('failure') is not None or case.find('error') is not None for case in cases)
+              skipped = sum(case.find('skipped') is not None for case in cases)
+              print(f'| {suite} | {len(cases) - failed - skipped} | {failed} | {skipped} |')
+          PY
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: rtl-test-results
+          path: |
+            test/sim_build/test_*/results.xml
+            test/sim_build/test_*/*.fst

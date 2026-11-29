@@ -190,7 +190,7 @@ async def test_random(dut):
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 1)
 
-    RAM_SIZE = 2**10  # Assuming RAM_BITS=10
+    RAM_SIZE = 2**11  # Assuming RAM_WIDTH=11
 
     ram_data = [0] * RAM_SIZE
 
@@ -242,7 +242,7 @@ async def test_prefetch(dut):
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 1)
 
-    RAM_SIZE = 2**10  # Assuming RAM_BITS=10
+    RAM_SIZE = 2**11  # Assuming RAM_WIDTH=11
 
     ram_data = [0] * RAM_SIZE
 
@@ -320,7 +320,7 @@ async def test_mix(dut):
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 1)
 
-    RAM_SIZE = 2**10  # Assuming RAM_BITS=10
+    RAM_SIZE = 2**11  # Assuming RAM_WIDTH=11
 
     ram_data = [0] * RAM_SIZE
 
