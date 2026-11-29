@@ -5,6 +5,10 @@
 
 `default_nettype none
 
+`ifdef CHIP_SIM
+`timescale 1ns/1ps
+`endif
+
 // 16-bit wide RAM with single read/write port, byte enables on write
 /* verilator lint_off DECLFILENAME */
 module internal_ram #(parameter RAM_WIDTH=11) (
@@ -48,11 +52,26 @@ module internal_ram #(parameter RAM_WIDTH=11) (
     gf180mcu_as_sc_mcu7t3v3__dlybuff_2 i_cen_delay (
         .A(!rst_n), .Y(cen));
 
-    // GWEN has a long hold time requirement, so buffer the write enable signals on the negative edge of the clock
-    reg [1:0] gwen;
-    always @(negedge clk) gwen[0] <= ~wen[0];
-    always @(negedge clk) gwen[1] <= ~wen[1];
-    
+    // Add delay on each active-low write enable for the SRAM hold requirement.
+    wire [1:0] gwen;
+    gf180mcu_as_sc_mcu7t3v3__dlybuff_2 i_gwen0_delay (
+        .A(~wen[0]), .Y(gwen[0]));
+    gf180mcu_as_sc_mcu7t3v3__dlybuff_2 i_gwen1_delay (
+        .A(~wen[1]), .Y(gwen[1]));
+
+    wire sram_cen;
+    wire [1:0] sram_gwen;
+    wire [RAM_WIDTH-2:0] sram_addr;
+    wire [15:0] sram_data_in;
+
+    // The gf180 model uses live controls, address and data 100 ps after CLK
+    // rises. Hold their edge values through that access in RTL simulation.
+    assign
+`ifdef CHIP_SIM
+        #0.2
+`endif
+        {sram_cen, sram_gwen, sram_addr, sram_data_in} = {cen, gwen, addr, data_in};
+
     generate
         if (RAM_WIDTH == 11) begin : ram1024
             gf180mcu_ocd_ip_sram__sram1024x8m8wm1 sram_0 (
@@ -62,11 +81,11 @@ module internal_ram #(parameter RAM_WIDTH=11) (
                 `endif
 
                 .CLK  (clk),
-                .CEN  (cen),
-                .GWEN (gwen[0]),
+                .CEN  (sram_cen),
+                .GWEN (sram_gwen[0]),
                 .WEN  (8'b0),
-                .A    (addr),
-                .D    (data_in[7:0]),
+                .A    (sram_addr),
+                .D    (sram_data_in[7:0]),
                 .Q    (data_out[7:0])
             );
 
@@ -77,11 +96,11 @@ module internal_ram #(parameter RAM_WIDTH=11) (
                 `endif
 
                 .CLK  (clk),
-                .CEN  (cen),
-                .GWEN (gwen[1]),
+                .CEN  (sram_cen),
+                .GWEN (sram_gwen[1]),
                 .WEN  (8'b0),
-                .A    (addr),
-                .D    (data_in[15:8]),
+                .A    (sram_addr),
+                .D    (sram_data_in[15:8]),
                 .Q    (data_out[15:8])
             );
         end
@@ -93,11 +112,11 @@ module internal_ram #(parameter RAM_WIDTH=11) (
                 `endif
 
                 .CLK  (clk),
-                .CEN  (cen),
-                .GWEN (gwen[0]),
+                .CEN  (sram_cen),
+                .GWEN (sram_gwen[0]),
                 .WEN  (8'b0),
-                .A    (addr),
-                .D    (data_in[7:0]),
+                .A    (sram_addr),
+                .D    (sram_data_in[7:0]),
                 .Q    (data_out[7:0])
             );
 
@@ -108,11 +127,11 @@ module internal_ram #(parameter RAM_WIDTH=11) (
                 `endif
 
                 .CLK  (clk),
-                .CEN  (cen),
-                .GWEN (gwen[1]),
+                .CEN  (sram_cen),
+                .GWEN (sram_gwen[1]),
                 .WEN  (8'b0),
-                .A    (addr),
-                .D    (data_in[15:8]),
+                .A    (sram_addr),
+                .D    (sram_data_in[15:8]),
                 .Q    (data_out[15:8])
             );
         end

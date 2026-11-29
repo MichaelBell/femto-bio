@@ -47,7 +47,6 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     reg [31:0] gpio_data_oe;
     reg [31:0] gpio_mask_oe;
 
-    reg [3:0] fifo_rd;
     wire [31:0] fifo_rdata [3:0];
     wire [3:0] fifo_readable;
     wire [3:0] fifo_writable;
@@ -84,7 +83,7 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     reg [5*NUM_CORES-1:0] extclk_gpio;
 
     integer i;
-    genvar k;
+    genvar k, c;
 
     generate
     for(k = 0; k < NUM_CORES; k = k + 1) begin: cores
@@ -161,13 +160,6 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     endgenerate
 
     always @(*) begin
-        fifo_rd = host_fifo_rd;
-        for (i = NUM_CORES-1; i >= 0; i = i - 1) begin
-            fifo_rd = fifo_rd | fifo_rd_core[i];
-        end
-    end
-
-    always @(*) begin
         gpio_data_out = 32'b0;
         gpio_mask_out = 32'b0;
         gpio_data_oe = 32'b0;
@@ -237,6 +229,12 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     
     generate
         for(k = 0; k < 4; k = k + 1) begin: fifos
+            wire [NUM_CORES-1:0] core_fifo_reads;
+            for (c = 0; c < NUM_CORES; c = c + 1) begin: read_requests
+                assign core_fifo_reads[c] = fifo_rd_core[c][k];
+            end
+            wire fifo_rd = host_fifo_rd[k] | (|core_fifo_reads);
+
             // The host gets the write slot first, then cores in ascending ID order.
             reg [31:0] fifo_wdata;
             reg fifo_wr;
@@ -259,7 +257,7 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
                 .wdata(fifo_wdata),
                 .we(fifo_wr),
                 .writable(fifo_writable[k]),
-                .re(fifo_rd[k]),
+                .re(fifo_rd),
                 .readable(fifo_readable[k]),
                 .rdata(fifo_rdata[k]),
                 .level(fifo_level[k])

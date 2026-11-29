@@ -1,6 +1,6 @@
 `default_nettype none
 
-module tb #(parameter integer NUM_CORES=2) ();
+module tb #(parameter integer NUM_CORES=2, RAM_WIDTH=11) ();
 
     wire clk;
     wire rst_n;
@@ -31,7 +31,7 @@ module tb #(parameter integer NUM_CORES=2) ();
         apb_read_data <= prdata;
     end
     
-    femto_bio #(.NUM_CORES(NUM_CORES)) dut (
+    femto_bio #(.NUM_CORES(NUM_CORES), .RAM_WIDTH(RAM_WIDTH)) dut (
         .clk(clk),
         .rst_n(rst_n),
         .gpio_out(gpio_out),

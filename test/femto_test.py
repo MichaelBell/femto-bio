@@ -224,21 +224,27 @@ async def test_mem_access(dut):
             assert False, "Timeout waiting for gpio_out to become 0"
 
 @cocotb.test()
-@cocotb.parametrize(back_to_back=[False, True])
-async def test_apb_valid_cycles(dut, back_to_back):
+@cocotb.parametrize(back_to_back=[False, True], access_delay_ns=[1, 13])
+async def test_apb_valid_cycles(dut, back_to_back, access_delay_ns):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await Timer(1, unit="ns")  # Let the SRAM models start before asserting reset.
     await reset(dut)
     await Timer(1, unit="ns")
 
     first_word, second_word, third_word = 0x11, 0x22, 0x33
+    initial_ram0 = 0xFEEDCAFE
     ram0, ram1 = 0x12345678, 0xABCDEF01
     # Address, optional write data, expected read data.
     transfers = [
         (0x0010, first_word, None),
         (0x0010, second_word, None),
+        (0x8100, initial_ram0, None),
+        (0x8100, None, initial_ram0),
+        (0x8104, 0xDEADBEEF, None),
         (0x8100, ram0, None),
         (0xA100, ram1, None),
         (0x8100, None, ram0),
+        (0x8104, None, 0xDEADBEEF),
         (0xA100, None, ram1),
         (0x0010, third_word, None),
         (0x0020, None, first_word),
@@ -255,7 +261,10 @@ async def test_apb_valid_cycles(dut, back_to_back):
         dut.pwrite.value = write_data is not None
         dut.pwdata.value = write_data if write_data is not None else 0
         await RisingEdge(dut.clk)
-        await Timer(1, unit="ns")
+        # Seed SRAM with early PENABLE, then exercise accesses on both sides
+        # of the falling edge so readback exposes any stale halfword.
+        delay_ns = 1 if write_data == initial_ram0 else access_delay_ns
+        await Timer(delay_ns, unit="ns")
         assert dut.apb_complete.value == 0, f"APB completion in setup for {addr:#06x}"
 
         dut.penable.value = 1
