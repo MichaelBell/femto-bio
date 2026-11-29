@@ -36,12 +36,19 @@ The IO core is based on RV32E, using a heavily modified FemtoRV quark bicycle co
 | EVENT_SET| 0x38 (W)  | 1 bits set the corresponding event bit (23-0). |
 | EVENT_CLR| 0x3C (W)  | 1 bits clear the corresponding event bit (23-0). |
 | EVENT_STATUS | 0x40 (R) | Read event status |
+| EXTCLOCK | 0x44 (RW) | Select an external GPIO as the quantum source for each core. |
 | QDIV0    | 0x50 (RW) | Quantum divider for BIO core 0. Bits 31-16 are the integer part, 15-8 are fractional. 7-0 are unused. |
 | QDIV1    | 0x54 (RW) | Quantum divider for BIO core 1. Bits 31-16 are the integer part, 15-8 are fractional. 7-0 are unused. |
 | QDIV2    | 0x58 (RW) | Quantum divider for BIO core 2. Bits 31-16 are the integer part, 15-8 are fractional. 7-0 are unused. |
 | QDIV3    | 0x5C (RW) | Quantum divider for BIO core 3. Bits 31-16 are the integer part, 15-8 are fractional. 7-0 are unused. |
 
 Event status bits 31-24 are not configurable as in Baochip BIO, they flag FIFO full (31, 29, 27, 25) and empty (30, 28, 26, 24) for FIFOs 3-0.
+
+### External quantum
+
+In `EXTCLOCK`, bits [3:0] select the source for cores 3 through 0. A set bit selects the external GPIO and a clear bit selects the core's `QDIV` divider. The GPIO indices for cores 0 through 3 occupy [8:4], [13:9], [18:14] and [23:19].
+
+Each core synchronizes its selected `gpio_in` pin to `clk` and generates a quantum pulse on each rising edge. The high and low phases must be long enough to be sampled by `clk`.
 
 ## APB memory map
 
@@ -61,7 +68,9 @@ Pending register writes may be interrupted when a core is disabled, pending stor
 
 ## GPIO
 
-The GPIO behaviour is limited to simply setting output and output enable.  More advanced control such as inversion, as well as synchronization of the inputs with the clock, is expected to be done outside of this implementation, as they can be shared with other hardware peripherals.  The relevant registers in the original BIO are not implemented.
+The GPIO behaviour is limited to simply setting output and output enable. More advanced control such as inversion, as well as synchronization of the inputs read by `x21`, is expected to be done outside of this implementation, as these functions can be shared with other hardware peripherals.
+
+The external quantum path does synchronizes its selected input.
 
 # Credits
 

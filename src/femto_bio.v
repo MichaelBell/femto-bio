@@ -79,12 +79,34 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     wire [NUM_CORES-1:0] qdiv_addr;
     wire set_qdiv [NUM_CORES-1:0];
     wire [23:0] div_out [NUM_CORES-1:0];
+    wire set_extclock;
+    reg [NUM_CORES-1:0] use_extclk;
+    reg [5*NUM_CORES-1:0] extclk_gpio;
 
     integer i;
     genvar k;
 
     generate
     for(k = 0; k < NUM_CORES; k = k + 1) begin: cores
+        wire div_quantum;
+        wire [4:0] extclk_pin = extclk_gpio[5*k +: 5];
+        wire extclk_pin_changed = set_extclock && (pwdata[4 + 5*k +: 5] != extclk_pin);
+        reg [1:0] extclk_sync;
+        reg extclk_prev;
+
+        always @(posedge clk) begin
+            if (!rst_n || extclk_pin_changed) begin
+                // Start high so selecting an already-high pin cannot create an edge.
+                extclk_sync <= 2'b11;
+                extclk_prev <= 1'b1;
+            end else begin
+                extclk_sync <= {extclk_sync[0], gpio_in[extclk_pin]};
+                extclk_prev <= extclk_sync[1];
+            end
+        end
+
+        assign quantum[k] = use_extclk[k] ? (extclk_sync[1] & ~extclk_prev) : div_quantum;
+
         femto_bio_core #(.RAM_WIDTH(RAM_WIDTH), .CORE_ID(k)) i_femto_bio_core (
         `ifdef USE_POWER_PINS_FOR_RAM
         .VDD  (VDD),
@@ -133,7 +155,7 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
         .div_frac(pwdata[15:8]),
         .div_set(set_qdiv[k]),
         .div_out(div_out[k]),
-        .penable(quantum[k])
+        .penable(div_quantum)
     );
     end
     endgenerate
@@ -200,6 +222,18 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     wire apb_access = psel & penable;
     wire config_write = config_addr & apb_access & pwrite;
     wire config_read = config_addr & apb_access & ~pwrite;
+
+    assign set_extclock = config_write & (paddr[14:0] == 15'h0044);
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            use_extclk <= 0;
+            extclk_gpio <= 0;
+        end else if (set_extclock) begin
+            use_extclk <= pwdata[NUM_CORES-1:0];
+            extclk_gpio <= pwdata[4 +: 5*NUM_CORES];
+        end
+    end
     
     generate
         for(k = 0; k < 4; k = k + 1) begin: fifos
@@ -265,6 +299,10 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
             15'h0028: prdata_config = fifo_rdata[2];
             15'h002c: prdata_config = fifo_rdata[3];
             15'h0040: prdata_config = event_flags;  // event status
+            15'h0044: prdata_config = {
+                8'b0, {(5*(4-NUM_CORES)){1'b0}}, extclk_gpio,
+                {(4-NUM_CORES){1'b0}}, use_extclk
+            };
             // Write-only FIFO and event registers read as zero.
             15'h0010, 15'h0014, 15'h0018, 15'h001c,
             15'h0038, 15'h003c: prdata_config = 32'b0;

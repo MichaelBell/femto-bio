@@ -1,17 +1,16 @@
 `default_nettype none
 
-module tb ();
+module tb #(parameter integer NUM_CORES=2) ();
 
     wire clk;
     wire rst_n;
 
     wire [31:0] gpio_out;
     wire [31:0] gpio_oe;
-    wire [31:0] gpio_in;
-
     wire uart_tx = gpio_out[3];
-    reg uart_rx;
-    assign gpio_in[2] = uart_rx;
+    reg uart_rx = 1'b0;
+    reg [31:0] gpio_drive = 32'b0;
+    wire [31:0] gpio_in = {gpio_drive[31:3], uart_rx, gpio_drive[1:0]};
 
     wire [15:0] paddr;
     wire psel;
@@ -32,7 +31,7 @@ module tb ();
         apb_read_data <= prdata;
     end
     
-    femto_bio dut (
+    femto_bio #(.NUM_CORES(NUM_CORES)) dut (
         .clk(clk),
         .rst_n(rst_n),
         .gpio_out(gpio_out),

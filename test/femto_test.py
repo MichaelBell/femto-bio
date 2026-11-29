@@ -815,6 +815,71 @@ async def test_core_disable_reset(dut, scenario):
 
 
 @cocotb.test()
+async def test_external_quantum(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    num_cores = (await apb_read(dut, 0x04) >> 8) & 0xFF
+    core_mask = (1 << num_cores) - 1
+    extclock_mask = (((1 << (5 * num_cores)) - 1) << 4) | core_mask
+    extclock = 0x44
+    assert await apb_read(dut, extclock) == 0
+    await apb_write(dut, extclock, 0xFFFFFFFF)
+    assert await apb_read(dut, extclock) == extclock_mask
+
+    pins = [31, 0, 19, 7][:num_cores]
+    config = core_mask | sum(pin << (4 + 5 * core) for core, pin in enumerate(pins))
+    await apb_write(dut, extclock, config)
+    assert await apb_read(dut, extclock) == config
+    await apb_write(dut, 0x50, 8 << 16)
+
+    for core in range(num_cores):
+        ram = 0x8000 + 0x2000 * core
+        await apb_write(dut, ram, 0x00000A13, 2)  # mv x20, x0
+        await apb_write(dut, ram + 4, 0x00100813 + (core << 7), 2)  # li x16+core, 1
+        await apb_write(dut, ram + 8, 0xFF9FF06F, 2)  # jal x0, -8
+
+    async def check_levels(expected):
+        await ClockCycles(dut.clk, 24)
+        assert await apb_read(dut, 0x0C) == expected
+
+    async def drive_pins(value, expected):
+        await FallingEdge(dut.clk)
+        dut.gpio_drive.value = value
+        await check_levels(expected)
+
+    await apb_write(dut, 0x00, core_mask)
+    await check_levels(0)  # Even a running divider cannot release an external wait.
+    held_high = 1 << 28
+    await drive_pins(held_high, 0)  # This pin is initially unselected.
+    gpio = held_high
+    levels = 0
+    for core, pin in enumerate(pins):
+        gpio |= 1 << pin
+        levels |= 1 << (4 * core)
+        await drive_pins(gpio, levels)  # Each rising edge releases only its own core, once.
+    await drive_pins(held_high, levels)  # Falling edges release no waits.
+
+    # Move core 0 from its low pin to the already-high pin.
+    config = (config & ~(0x1F << 4)) | (28 << 4)
+    await apb_write(dut, extclock, config)
+    await check_levels(levels)
+    old_pin = 1 << pins[0]
+    await drive_pins(old_pin, levels)  # Old pin rises as the selected pin falls.
+    await drive_pins(old_pin | held_high, levels + 1)
+
+    await apb_write(dut, extclock, config & ~1)
+    await ClockCycles(dut.clk, 48)
+    divider_levels = await apb_read(dut, 0x0C)
+    assert divider_levels & 0xF > 2  # Core 0 resumes from its divider while the pin is held high.
+    assert divider_levels >> 4 == levels >> 4
+    assert await apb_read(dut, 0x50) == 8 << 16
+
+    await reset(dut)
+    assert await apb_read(dut, extclock) == 0
+
+
+@cocotb.test()
 async def test_primes_via_event_fifo(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
@@ -997,7 +1062,7 @@ async def test_primes_to_uart(dut):
 async def test_uart_rx_program(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
-    dut.gpio_in.value = 0
+    dut.uart_rx.value = 0
     await reset(dut)
 
     # Load UART RX program into core 0
