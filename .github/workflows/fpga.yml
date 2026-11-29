@@ -34,10 +34,11 @@ jobs:
           _, section, hierarchy = yosys_log.rpartition('=== design hierarchy ===')
           cells = {
               cell: count
-              for count, cell in re.findall(r'^\s*(\d+)\s+(TRELLIS_FF|LUT4)\s*$', hierarchy, re.M)
+              for count, cell in re.findall(r'^\s*(\d+)\s+(TRELLIS_FF|TRELLIS_DPR16X4|LUT4)\s*$', hierarchy, re.M)
           }
-          if not section or cells.keys() != {'TRELLIS_FF', 'LUT4'}:
+          if not section or not {'TRELLIS_FF', 'LUT4'}.issubset(cells):
               raise SystemExit('Missing flip-flop or LUT count in the final Yosys design hierarchy')
+          dpr16x4 = cells.get('TRELLIS_DPR16X4', '0')
 
           # nextpnr reports the board clock after placement and again after routing.
           nextpnr_log = Path('fpga/nextpnr.log').read_text()
@@ -46,7 +47,7 @@ jobs:
               raise SystemExit('Missing clock frequency in the nextpnr log')
 
           print('## ECP5 build metrics\n')
-          print('| Flip-flops (`TRELLIS_FF`) | LUTs (`LUT4`) | Routed Fmax (MHz) |')
-          print('| ---: | ---: | ---: |')
-          print(f"| {cells['TRELLIS_FF']} | {cells['LUT4']} | {frequencies[-1]} |")
+          print('| Flip-flops (`TRELLIS_FF`) | Distributed RAM (`TRELLIS_DPR16X4`) | LUTs (`LUT4`) | Routed Fmax (MHz) |')
+          print('| ---: | ---: | ---: | ---: |')
+          print(f"| {cells['TRELLIS_FF']} | {dpr16x4} | {cells['LUT4']} | {frequencies[-1]} |")
           PY

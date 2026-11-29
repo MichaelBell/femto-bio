@@ -1,4 +1,4 @@
-TESTS := test_femto test_quark test_ram
+TESTS := test_femto test_quark test_ram test_spi
 FEMTO_PROGRAMS := blink event primes uart_rx uart_tx uart_tx_numbers
 FEMTO_IMAGES := $(addprefix ../bioasm/,$(addsuffix .hex,$(FEMTO_PROGRAMS)))
 

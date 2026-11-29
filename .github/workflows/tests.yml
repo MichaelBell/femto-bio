@@ -38,7 +38,7 @@ jobs:
           print('| Suite | Passed | Failed | Skipped |')
           print('| --- | ---: | ---: | ---: |')
           total_failed = 0
-          for suite in ('femto', 'quark', 'ram'):
+          for suite in ('femto', 'quark', 'ram', 'spi'):
               report = Path('test/sim_build') / f'test_{suite}' / 'results.xml'
               try:
                   cases = ElementTree.parse(report).findall('.//testcase')

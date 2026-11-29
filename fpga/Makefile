@@ -1,7 +1,7 @@
 TARGET = femto-bio
 TOP = tt_ecp5_wrapper
 
-OBJS += tt_wrapper.v ../src/*.v
+OBJS += tt_wrapper.v spi_apb.v ../src/*.v
 
 all: ${TARGET}.bit
 
@@ -11,7 +11,10 @@ $(TARGET).ys: $(OBJS) Makefile
 	@grep Warn yosys.log || true
 	@grep Error yosys.log || true
 	@egrep "[0-9]+ submodules" yosys.log | head -1
-	@egrep "[0-9]+   TRELLIS_FF" yosys.log | awk '{sum+=$$1;}END{printf("%9d   TRELLIS_FF*\n", sum/2);}'
+	@awk '/^=== design hierarchy ===$$/ { hierarchy = 1; ff = dpr = 0; next } \
+	      hierarchy && $$2 == "TRELLIS_FF" { ff = $$1 } \
+	      hierarchy && $$2 == "TRELLIS_DPR16X4" { dpr = $$1 } \
+	      END { printf "%9d   TRELLIS_FF\n%9d   TRELLIS_DPR16X4\n", ff, dpr }' yosys.log
 	@egrep "[0-9]+   LUT" yosys.log | head -1
 	@echo	
 

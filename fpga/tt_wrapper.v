@@ -15,18 +15,19 @@ module tt_ecp5_wrapper (
     inout  wire [5:0] an
 );
 
-    wire [7:0] uio_in;
-    wire [7:0] uio_out;
-    wire [7:0] uio_oe;
+    wire [7:4] uio_in;
     wire [5:0] an_in;
     wire [5:0] an_out;
     wire [5:0] an_oe;
+    wire [31:0] gpio_out;
+    wire [31:0] gpio_oe;
+    (* ASYNC_REG = "TRUE" *) reg [17:0] gpio_meta, gpio_sync;
 
     // This seems to work correctly.  Instantiating TRELLIS_IO seems not to work!
     genvar i;
     generate
-        for (i = 0; i < 8; i = i + 1) begin
-            assign uio[i] = uio_oe[i] ? uio_out[i] : 1'bz;
+        for (i = 4; i < 8; i = i + 1) begin
+            assign uio[i] = gpio_oe[i+8] ? gpio_out[i+8] : 1'bz;
             assign uio_in[i] = uio[i];
         end
     endgenerate
@@ -37,8 +38,10 @@ module tt_ecp5_wrapper (
         end
     endgenerate
 
-    wire [31:0] gpio_out;
-    wire [31:0] gpio_oe;
+    always @(posedge clk) begin
+        gpio_meta <= {an_in, ui_in, uio_in};
+        gpio_sync <= gpio_meta;
+    end
 
     wire [15:0] paddr;
     wire        psel;
@@ -47,13 +50,22 @@ module tt_ecp5_wrapper (
     wire [31:0] pwdata;
     wire [31:0] prdata;
     wire        pready;
+    wire        pslverr;
 
-    femto_bio i_bio(
+    wire spi_miso;
+    // Release MISO immediately on CS. The Verilator loop warning is from
+    // reading and driving different bits of the same inout vector.
+    /* verilator lint_off UNOPTFLAT */
+    assign uio[0] = rst_n && !uio[1] ? spi_miso : 1'bz;
+    /* verilator lint_on UNOPTFLAT */
+
+    spi_apb i_spi_apb (
         .clk(clk),
         .rst_n(rst_n),
-        .gpio_out(gpio_out),
-        .gpio_oe(gpio_oe),
-        .gpio_in({2'b0, an_in, ui_in, uio_in, 8'b0}),
+        .spi_cs_n(uio[1]),
+        .spi_sck(uio[2]),
+        .spi_mosi(uio[3]),
+        .spi_miso(spi_miso),
 
         .paddr(paddr),
         .psel(psel),
@@ -62,33 +74,33 @@ module tt_ecp5_wrapper (
         .pwdata(pwdata),
         .prdata(prdata),
         .pready(pready),
-        .pslverr()
+        .pslverr(pslverr)
+    );
+
+    femto_bio i_bio(
+        .clk(clk),
+        .rst_n(rst_n),
+        .gpio_out(gpio_out),
+        .gpio_oe(gpio_oe),
+        .gpio_in({2'b0, gpio_sync, 12'b0}),
+
+        .paddr(paddr),
+        .psel(psel),
+        .penable(penable),
+        .pwrite(pwrite),
+        .pwdata(pwdata),
+        .prdata(prdata),
+        .pready(pready),
+        .pslverr(pslverr)
     );
 
     assign an_out = gpio_out[29:24];
     assign an_oe  = gpio_oe[29:24];
 
-    assign uio_out = gpio_out[15:8];
-    assign uio_oe  = gpio_oe[15:8];
-
     assign led = gpio_out[31];
     assign uo_out = gpio_out[7:0];
 
-    // Start both cores after reset
-    reg [1:0] state;
-    always @(posedge clk) begin
-        if (~rst_n)
-            state <= 2'b0;
-        else if (state < 2'b10)
-            state <= state + 1'b1;
-        else if (pready)
-            state <= 2'b11;
-    end
-
-    assign psel = (state == 2'b01);
-    assign penable = (state == 2'b10);
-    assign pwrite = (state[1] ^ state[0]);
-    assign pwdata = 32'b11;
-    assign paddr = 16'b0;
+    wire _unused_gpio = &{1'b0, gpio_out[30], gpio_out[23:16], gpio_out[11:8],
+                          gpio_oe[31:30], gpio_oe[23:16], gpio_oe[11:0]};
 
 endmodule

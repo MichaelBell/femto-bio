@@ -72,6 +72,28 @@ The GPIO behaviour is limited to simply setting output and output enable. More a
 
 The external quantum path does synchronizes its selected input.
 
+## FPGA SPI test harness
+
+Build the ECP5 bitstream with `make -C fpga` and run the SPI regression with `make -C test test_spi`. The SPI bridge adapts the [TinyQV peripheral test harness](https://github.com/TinyTapeout/tinyqv-full-peripheral-template/tree/main/src/test_harness).
+
+| Pin | SPI signal |
+| --- | --- |
+| `uio[0]` | MISO, driven while selected and out of reset |
+| `uio[1]` | CS, active low |
+| `uio[2]` | SCK |
+| `uio[3]` | MOSI |
+
+`uio[7:4]` carry BIO GPIOs 15–12. GPIO inputs 11–8 read as zero.
+
+Use SPI mode 0, MSB first, at up to 1 MHz with the 24 MHz board clock. Keep CS high while idle and allow at least half an SCK period between asserting CS and clocking the first bit, and between deasserting CS and starting another frame.
+
+Hold CS low for two 32-bit words. The first word is the command, with bit 31 set for a write and clear for a read. Bits 15–0 carry the APB byte address. Bits 30–16 are ignored. Use word-aligned addresses for 32-bit transfers.
+
+- For a write, send the data as the second word. Keep CS low through the final falling edge of SCK. MISO stays low during the frame.
+- For a read, send a dummy second word on MOSI and clock the APB result out of MISO. An APB error returns zero.
+
+For example, send `00 00 00 04  00 00 00 00` to read `CONFIG`. The last four bytes received are `08 00 02 80` on the default build. Both cores start disabled after reset. Load program words through the [APB RAM windows](#apb-memory-map), then write the core enable bits to `CTRL`.
+
 # Credits
 
 [bunnie](https://github.com/bunnie) for the original BIO implementation.  The [original implementation](https://github.com/baochip/baochip-1x/tree/main/rtl/modules/bio_bdma/rtl) has been used for inspiration, and in a few cases copied directly (modules where this happened retain their copyright notice).
