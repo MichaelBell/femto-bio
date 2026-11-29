@@ -2,14 +2,18 @@ TARGET = femto-bio
 TOP = tt_ecp5_wrapper
 
 INITFILE ?= blink.hex
+INIT_IMAGE = ../bioasm/$(INITFILE)
 
 OBJS += tt_wrapper.v spi_apb.v ../src/*.v
 
 all: ${TARGET}.bit
 
+../bioasm/%.hex: ../bioasm/%.s
+	$(MAKE) -C ../bioasm PROJECT_NAME=$* $*.hex
+
 # ABC9 uses a 14 ns pre-route mapping target. The board clock is set in tt-ecp.lpf.
-$(TARGET).ys: $(OBJS) Makefile
-	yosys -p "scratchpad -set abc9.D 14000; synth_ecp5 -top ${TOP} -json $@" -DSYNTH_FPGA -DINIT_FILENAME=\"../bioasm/$(INITFILE)\" $(OBJS) > yosys.log
+$(TARGET).ys: $(OBJS) Makefile $(INIT_IMAGE)
+	yosys -p "scratchpad -set abc9.D 14000; synth_ecp5 -top ${TOP} -json $@" -DSYNTH_FPGA -DINIT_FILENAME=\"$(INIT_IMAGE)\" $(OBJS) > yosys.log
 	@grep Warn yosys.log || true
 	@grep Error yosys.log || true
 	@egrep "[0-9]+ submodules" yosys.log | head -1

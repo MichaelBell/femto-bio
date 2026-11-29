@@ -3,8 +3,10 @@
 .section .text,"ax"
 
 _start: 
-   li  a0, 0x80000000  # bit mask for pin 31
-   li  a1, 500000      # Loop count
+   rdf0 a1             # Positive loop count for each half-period
+   rdf0 a2             # GPIO pin number (0-31)
+   li  a0, 1
+   sll a0, a0, a2      # GPIO pin mask
    wriomsk a0          # GPIO mask = output pin
    setoe   a0          # pin = output
 1:

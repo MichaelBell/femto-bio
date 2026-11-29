@@ -7,15 +7,17 @@ module spi_tb;
     reg spi_cs_n;
     reg spi_sck;
     reg spi_mosi;
-    wire [7:0] uio;
-    wire spi_miso = uio[0];
+    wire [7:4] uio;
+    wire spi_miso;
     wire gpio12 = uio[4];
-
-    assign uio[3:1] = {spi_mosi, spi_sck, spi_cs_n};
 
     tt_ecp5_wrapper dut (
         .clk(clk),
         .rst_n(rst_n),
+        .miso(spi_miso),
+        .spi_cs_n(spi_cs_n),
+        .spi_sck(spi_sck),
+        .spi_mosi(spi_mosi),
         .ui_in(8'b0),
         .uo_out(),
         .uio(uio),

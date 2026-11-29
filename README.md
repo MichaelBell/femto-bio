@@ -94,6 +94,8 @@ Hold CS low for two 32-bit words. The first word is the command, with bit 31 set
 
 For example, send `00 00 00 04  00 00 00 00` to read `CONFIG`. The last four bytes received are `08 00 02 80` on the default build. Both cores start disabled after reset. Load program words through the [APB RAM windows](#apb-memory-map), then write the core enable bits to `CTRL`.
 
+The default FPGA bitstream preloads `blink`. At startup, blink waits for two words from FIFO 0. Write a positive loop count for each half-period and then a BIO GPIO pin number (0–31) to `FIFO_TX0`. The on-device test (`make -C fpga run`) queues a count of 500,000 and GPIO 31, which drives the board LED, then enables core 0.
+
 # Credits
 
 [bunnie](https://github.com/bunnie) for the original BIO implementation.  The [original implementation](https://github.com/baochip/baochip-1x/tree/main/rtl/modules/bio_bdma/rtl) has been used for inspiration, and in a few cases copied directly (modules where this happened retain their copyright notice).

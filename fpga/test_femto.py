@@ -23,4 +23,6 @@ def write_reg(addr, val):
 
 print(f"{read_reg(4):08x}")
 
+write_reg(0x10, 500_000)  # FIFO 0: delay count for each half-period
+write_reg(0x10, 31)       # FIFO 0: GPIO connected to the board LED
 write_reg(0, 1)

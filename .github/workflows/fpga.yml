@@ -18,6 +18,16 @@ jobs:
           # Keep the toolchain version fixed for comparisons across runs.
           version: '2026-11-29'
           github-token: ${{ github.token }}
+      - name: Install RISC-V binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils-riscv64-unknown-elf
+      - name: Build blink.hex
+        run: >-
+          make -C bioasm blink.hex
+          AS=riscv64-unknown-elf-as
+          LD='riscv64-unknown-elf-ld -m elf32lriscv'
+          OBJCOPY=riscv64-unknown-elf-objcopy
       - name: Build ECP5 bitstream
         run: |
           make -C fpga || {

@@ -58,8 +58,8 @@ async def apb_read(dut, addr, max_delay=1):
     dut.pwrite.value = 0
     return prdata
 
-async def wait_for_value(clk, signal, value):
-    for _ in range(16):
+async def wait_for_value(clk, signal, value, cycles=16):
+    for _ in range(cycles):
         await FallingEdge(clk)
         if signal.value == value:
             return
@@ -86,36 +86,36 @@ async def load_program(dut, addr, hex_file):
                 data = int(line.strip(), 16)
             even = not even
 
+async def configure_blink(dut, count, pin):
+    await apb_write(dut, 0x10, count)
+    await apb_write(dut, 0x10, pin)
+
 @cocotb.test()
 async def test_start(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
     await reset(dut)
 
-    # Enable the core
-    await apb_write(dut, 0x0, 0x1)
+    core0_pin = 31
+    core1_pin = 12
+    core0_mask = 1 << core0_pin
+    core1_mask = 1 << core1_pin
+    count = 8
 
-    for _ in range(100):
-        await ClockCycles(dut.clk, 1)
-        if dut.gpio_oe.value == 0x2000:
-            break
-    else:
-        assert False, "Timeout waiting for gpio_oe to become 0x2000"
+    # Blink waits for both FIFO words before configuring GPIO.
+    await apb_write(dut, 0x0, 0x1)
+    await ClockCycles(dut.clk, 16)
+    assert dut.gpio_oe.value == dut.gpio_out.value == 0
+    await apb_write(dut, 0x10, count)
+    await ClockCycles(dut.clk, 16)
+    assert dut.gpio_oe.value == dut.gpio_out.value == 0
+    await apb_write(dut, 0x10, core0_pin)
+
+    await wait_for_value(dut.clk, dut.gpio_oe, core0_mask, cycles=100)
 
     for _ in range(10):
-        for _ in range(100):
-            await ClockCycles(dut.clk, 1)
-            if dut.gpio_out.value == 0x2000:
-                break
-        else:
-            assert False, "Timeout waiting for gpio_out to become 0x2000"
-    
-        for _ in range(100):
-            await ClockCycles(dut.clk, 1)
-            if dut.gpio_out.value == 0:
-                break
-        else:
-            assert False, "Timeout waiting for gpio_out to become 0"
+        await wait_for_value(dut.clk, dut.gpio_out, core0_mask, cycles=100)
+        await wait_for_value(dut.clk, dut.gpio_out, 0, cycles=100)
 
     # Disable the core
     await apb_write(dut, 0x0, 0x0)
@@ -124,45 +124,21 @@ async def test_start(dut):
         await ClockCycles(dut.clk, 1)
         assert dut.gpio_out.value == 0
 
-    # Edit program on core 1 so it toggles pin 12
-    await apb_write(dut, 0xa000, 0x00001537, 2)
-
-    # Enable core 1
+    # Configure and enable core 1 on a different pin.
+    await configure_blink(dut, count, core1_pin)
     await apb_write(dut, 0x0, 0x2)
 
     for _ in range(10):
-        for _ in range(100):
-            await ClockCycles(dut.clk, 1)
-            if dut.gpio_out.value == 0x1000:
-                break
-        else:
-            assert False, "Timeout waiting for gpio_out to become 0x2000"
-    
-        for _ in range(100):
-            await ClockCycles(dut.clk, 1)
-            if dut.gpio_out.value == 0:
-                break
-        else:
-            assert False, "Timeout waiting for gpio_out to become 0"
+        await wait_for_value(dut.clk, dut.gpio_out, core1_mask, cycles=100)
+        await wait_for_value(dut.clk, dut.gpio_out, 0, cycles=100)
 
-
-    # Enable core 0
+    # Restart core 0 while core 1 keeps blinking.
+    await configure_blink(dut, count, core0_pin)
     await apb_write(dut, 0x0, 0x3)
 
     for _ in range(10):
-        for _ in range(100):
-            await ClockCycles(dut.clk, 1)
-            if dut.gpio_out.value == 0x3000:
-                break
-        else:
-            assert False, "Timeout waiting for gpio_out to become 0x2000"
-    
-        for _ in range(100):
-            await ClockCycles(dut.clk, 1)
-            if dut.gpio_out.value == 0:
-                break
-        else:
-            assert False, "Timeout waiting for gpio_out to become 0"
+        await wait_for_value(dut.clk, dut.gpio_out, core0_mask | core1_mask, cycles=100)
+        await wait_for_value(dut.clk, dut.gpio_out, 0, cycles=100)
 
 
 @cocotb.test()
@@ -190,16 +166,14 @@ async def test_mem_access(dut):
     await apb_write(dut, 0x8100, 0x12345678, 2)
     assert await apb_read(dut, 0x8100, 3) == 0x12345678
 
-    # Start program
+    # Start blink on a GPIO different from the FPGA LED.
+    pin = 13
+    mask = 1 << pin
+    await configure_blink(dut, 8, pin)
     await apb_write(dut, 0x0, 0x1)
     assert await apb_read(dut, 0x0) == 1
 
-    for _ in range(100):
-        await ClockCycles(dut.clk, 1)
-        if dut.gpio_oe.value == 0x2000:
-            break
-    else:
-        assert False, "Timeout waiting for gpio_oe to become 0x2000"
+    await wait_for_value(dut.clk, dut.gpio_oe, mask, cycles=100)
 
     for _ in range(10):
         # Check access still works while program is running
@@ -207,21 +181,9 @@ async def test_mem_access(dut):
         data = random.randint(0, 0xFFFFFFFF)
         await apb_write(dut, addr, data, 6)
 
-        for _ in range(100):
-            await ClockCycles(dut.clk, 1)
-            if dut.gpio_out.value == 0x2000:
-                break
-        else:
-            assert False, "Timeout waiting for gpio_out to become 0x2000"
-
+        await wait_for_value(dut.clk, dut.gpio_out, mask, cycles=100)
         assert await apb_read(dut, addr, 6) == data
-
-        for _ in range(100):
-            await ClockCycles(dut.clk, 1)
-            if dut.gpio_out.value == 0:
-                break
-        else:
-            assert False, "Timeout waiting for gpio_out to become 0"
+        await wait_for_value(dut.clk, dut.gpio_out, 0, cycles=100)
 
 @cocotb.test()
 @cocotb.parametrize(back_to_back=[False, True], access_delay_ns=[1, 13])
