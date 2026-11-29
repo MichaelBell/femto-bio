@@ -437,123 +437,42 @@ async def test_load_store(dut):
 
     await reset(dut)
 
-    dut.mem_rdata.value = InstructionLW(x16, x0, 280).encode()
-    await ClockCycles(dut.clk, 1)
-    await Timer(1, unit="ns")
-    assert dut.mem_addr.value == 280
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 0
-    dut.mem_rdata.value = 0x12345678
-    await Timer(1, unit="ns")
-    assert dut.rd_wdata.value == 0x12345678
-    assert dut.rd_write.value == 1
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 1
+    cases = [
+        (InstructionLW, 280, 0xF, 0, 0x12345678, 0x12345678),
+        (InstructionLH, 280, 0x3, 1, 0x12345678, 0x00005678),
+        (InstructionLB, 280, 0x1, 1, 0x12345678, 0x00000078),
+        (InstructionLH, 302, 0xC, 1, 0xFEDC1234, 0xFFFFFEDC),
+        (InstructionLHU, 300, 0x3, 1, 0x1234FEDC, 0x0000FEDC),
+        (InstructionLB, 301, 0x2, 1, 0xFEDCAB34, 0xFFFFFFAB),
+        (InstructionLBU, 302, 0x4, 1, 0x12FEDCAB, 0x000000FE),
+    ]
+    for index, (instruction, addr, mask, half, data, expected) in enumerate(cases):
+        dut.mem_rdata.value = instruction(x16, x0, addr).encode()
+        # The first fetch has already started during reset.
+        await ClockCycles(dut.clk, 1 if index == 0 else 2)
+        await Timer(1, unit="ns")
+        assert dut.mem_addr.value == addr
+        assert dut.mem_rstrb.value == 1
+        assert dut.mem_rinstr.value == 0
+        assert dut.mem_mask.value == mask
+        assert dut.mem_half.value == half
+        assert dut.rd_write.value == 0
 
-    dut.mem_rdata.value = InstructionLH(x16, x0, 280).encode()
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_addr.value == 280
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 0
-    assert dut.mem_mask.value == 0x3
-    assert dut.mem_half.value == 1
-    dut.mem_rdata.value = 0x12345678
-    await Timer(1, unit="ns")
-    assert dut.rd_wdata.value == 0x5678
-    assert dut.rd_write.value == 1
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 1
+        dut.mem_rbusy.value = 1
+        await ClockCycles(dut.clk, 2)
+        await Timer(1, unit="ns")
+        assert dut.rd_write.value == 0
+        dut.mem_rdata.value = data
+        dut.mem_rbusy.value = 0
+        await Timer(1, unit="ns")
+        assert dut.rd_wdata.value == expected
+        assert dut.rd_write.value == 1
 
-    dut.mem_rdata.value = InstructionLB(x16, x0, 280).encode()
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_addr.value == 280
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 0
-    assert dut.mem_mask.value == 0x1
-    assert dut.mem_half.value == 1
-    dut.mem_rdata.value = 0x12345678
-    await Timer(1, unit="ns")
-    assert dut.rd_wdata.value == 0x78
-    assert dut.rd_write.value == 1
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 1
-
-    dut.mem_rdata.value = InstructionLH(x16, x0, 302).encode()
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_addr.value == 302
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 0
-    assert dut.mem_mask.value == 0xC
-    assert dut.mem_half.value == 1
-    dut.mem_rdata.value = 0xFEDC1234
-    await Timer(1, unit="ns")
-    assert dut.rd_wdata.value == 0xFFFFFEDC
-    assert dut.rd_write.value == 1
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 1
-
-    dut.mem_rdata.value = InstructionLHU(x16, x0, 300).encode()
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_addr.value == 300
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 0
-    assert dut.mem_mask.value == 0x3
-    assert dut.mem_half.value == 1
-    dut.mem_rdata.value = 0x1234FEDC
-    await Timer(1, unit="ns")
-    assert dut.rd_wdata.value == 0xFEDC
-    assert dut.rd_write.value == 1
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 1
-
-    dut.mem_rdata.value = InstructionLB(x16, x0, 301).encode()
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_addr.value == 301
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 0
-    assert dut.mem_mask.value == 0x2
-    assert dut.mem_half.value == 1
-    dut.mem_rdata.value = 0xFEDCAB34
-    await Timer(1, unit="ns")
-    assert dut.rd_wdata.value == 0xFFFFFFAB
-    assert dut.rd_write.value == 1
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 1
-
-    dut.mem_rdata.value = InstructionLBU(x16, x0, 302).encode()
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_addr.value == 302
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 0
-    assert dut.mem_mask.value == 0x4
-    assert dut.mem_half.value == 1
-    dut.mem_rdata.value = 0x12FEDCAB
-    await Timer(1, unit="ns")
-    assert dut.rd_wdata.value == 0xFE
-    assert dut.rd_write.value == 1
-    await ClockCycles(dut.clk, 2)
-    await Timer(1, unit="ns")
-    assert dut.mem_rstrb.value == 1
-    assert dut.mem_rinstr.value == 1
-
+        await ClockCycles(dut.clk, 1)
+        await Timer(1, unit="ns")
+        assert dut.rd_write.value == 0
+        assert dut.mem_rstrb.value == 1
+        assert dut.mem_rinstr.value == 1
 
     dut.mem_rdata.value = InstructionSW(x0, x16, 300).encode()
     await ClockCycles(dut.clk, 1)

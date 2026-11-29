@@ -305,12 +305,15 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    // The value written back to the register file.
    /***************************************************************************/
 
+   wire high_reg_load = isLoad & rd_id[4];
+   wire use_saved_load = high_reg_load && was_rd_write;
    assign rd_wdata  =
       (isLUI               ? Uimm       : 32'b0) |  // LUI
       (isALU               ? aluOut     : 32'b0) |  // ALUreg, ALUimm
       (isAUIPC             ? PCplusImm  : 32'b0) |  // AUIPC
       (isJALR   | isJAL    ? PCplus4    : 32'b0) |  // JAL, JALR
-      (isLoad              ? LOAD_data  : 32'b0) ;  // Load
+      (isLoad && !use_saved_load ? LOAD_data : 32'b0) |
+      (use_saved_load            ? rs2       : 32'b0);
 
    /* verilator lint_on WIDTH */
 
@@ -407,15 +410,16 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
 
    wire jumpToPCplusImm = isJAL | isJALR | (isBranch & predicate);
 `ifdef NRV_IS_IO_ADDR
-   wire needToWait = isLoad |
-                     isStore  & `NRV_IS_IO_ADDR(mem_addr) ;
+   wire needToWait = isLoad | (isStore & `NRV_IS_IO_ADDR(mem_addr)) | reg_wbusy;
 `else
    wire needToWait = isMem | reg_wbusy;
 `endif
 
    wire rs1_read_reqd = state[WAIT_INSTR_bit] & !mem_rbusy & rs1_id[4] & !(mem_rdata[2] & mem_rdata[4:3] != 2'b00); // !(AUIPC, LUI, JAL)
    wire rs2_read_reqd = state[WAIT_INSTR_bit] & !mem_rbusy & rs2_id[4] & mem_rdata[5] & mem_rdata[3:2] == 2'b00; // Store, ALUreg, Branch
-   wire rd_write_reqd = writeBack & rd_id[4];
+   // High-register loads issue one write request once the RAM response is valid.
+   wire rd_write_reqd = writeBack & rd_id[4] &
+                        (!high_reg_load | (state[WAIT_ALU_OR_MEM_bit] & (!mem_rbusy | was_rd_write)));
 
    reg was_rs1_read;
    reg was_rs2_read;
@@ -436,6 +440,16 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    assign rs2_read = rs2_read_reqd & ~was_rs2_read;
    assign rd_write = rd_write_reqd & ~was_rd_write;
 
+   // Reuse rs2 to hold a load result across a high-register write stall.
+   wire read_operands = state[WAIT_INSTR_bit] & !mem_rbusy & !reg_rbusy;
+   wire save_load = high_reg_load & rd_write;
+   always @(posedge clk) begin
+      if (resetn && (read_operands || save_load))
+         rs2 <= ({32{read_operands & rs2_id[4]}} & rs2_rdata) |
+                ({32{read_operands & !rs2_id[4]}} & rs2_reg_data) |
+                ({32{save_load}} & LOAD_data);
+   end
+
    always @(posedge clk) begin
       if(!resetn) begin
          state      <= WAIT_ALU_OR_MEM; // Just waiting for !mem_wbusy
@@ -448,9 +462,8 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
       case(1'b1)
 
          state[WAIT_INSTR_bit]: begin
-            if (!mem_rbusy && !reg_rbusy) begin // may be high when executing from SPI flash
+            if (read_operands) begin
                rs1 <= rs1_id[4] ? rs1_rdata : rs1_reg_data;
-               rs2 <= rs2_id[4] ? rs2_rdata : rs2_reg_data;
                instr <= mem_rdata[31:2]; // Bits 0 and 1 are ignored (see
                state <= EXECUTE;         // also the declaration of instr).
             end

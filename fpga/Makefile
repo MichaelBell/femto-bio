@@ -5,8 +5,9 @@ OBJS += tt_wrapper.v ../src/*.v
 
 all: ${TARGET}.bit
 
-$(TARGET).ys: $(OBJS)
-	yosys -p "synth_ecp5 -top ${TOP} -json $@" -DSYNTH_FPGA $(OBJS) > yosys.log
+# ABC9 uses a 14 ns pre-route mapping target. The board clock is set in tt-ecp.lpf.
+$(TARGET).ys: $(OBJS) Makefile
+	yosys -p "scratchpad -set abc9.D 14000; synth_ecp5 -top ${TOP} -json $@" -DSYNTH_FPGA $(OBJS) > yosys.log
 	@grep Warn yosys.log || true
 	@grep Error yosys.log || true
 	@egrep "[0-9]+ submodules" yosys.log | head -1
@@ -32,4 +33,6 @@ prog: ${TARGET}.bit
 clean:
 	rm -f *.svf *.bit *.config *.ys *.log
 
-.PHONY: all prog clean
+yosys: $(TARGET).ys
+
+.PHONY: all prog clean yosys

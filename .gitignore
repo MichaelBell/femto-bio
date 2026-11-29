@@ -11,3 +11,4 @@ test/results.xml
 AGENTS.md
 .agents/*
 .codex/*
+backup/*

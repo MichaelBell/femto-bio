@@ -56,6 +56,15 @@ async def apb_read(dut, addr, max_delay=1):
     dut.pwrite.value = 0
     return prdata
 
+async def fill_fifo0(dut):
+    queued = []
+    for value in range(16):
+        await apb_write(dut, 0x10, value)
+        queued.append(value)
+        if await apb_read(dut, 0x40) & (1 << 25):
+            return queued
+    assert False, "FIFO 0 never became full"
+
 async def load_program(dut, addr, hex_file):
     even = False
     with open(hex_file, "r") as f:
@@ -269,15 +278,7 @@ async def test_pc_relative_fifo_write(dut, operation, stalled):
     for index, word in enumerate(program):
         await apb_write(dut, 0x9000 + 4 * index, word, 2)
 
-    queued = []
-    if stalled:
-        for value in range(16):
-            await apb_write(dut, 0x10, value)
-            queued.append(value)
-            if await apb_read(dut, 0x40) & (1 << 25):
-                break
-        else:
-            assert False, "FIFO 0 never became full"
+    queued = await fill_fifo0(dut) if stalled else []
 
     await apb_write(dut, 0x00, 1)
     await ClockCycles(dut.clk, 32)
@@ -290,6 +291,153 @@ async def test_pc_relative_fifo_write(dut, operation, stalled):
     assert await apb_read(dut, 0x24) == 0x5A
     for value in [*queued, expected]:
         assert await apb_read(dut, 0x20) == value
+    assert await apb_read(dut, 0x0C) == 0
+
+
+@cocotb.test()
+@cocotb.parametrize(scenario=["cores", "host_and_cores", "full", "different_fifos"])
+async def test_fifo_write_arbitration(dut, scenario):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    separate_fifos = scenario == "different_fifos"
+    host_contends = scenario == "host_and_cores"
+    core0_word, core1_word, host_word = 0x11, 0x12345000, 0x33
+    await apb_write(dut, 0x9000, 0x01100813, 2)  # addi x16, x0, 0x11
+    await apb_write(dut, 0xB000, 0x12345817 | (separate_fifos << 7), 2)  # auipc x16 or x17
+    for addr in (0x9004, 0xB004):
+        await apb_write(dut, addr, 0x0000006F, 2)  # jal x0, 0
+    queued = await fill_fifo0(dut) if scenario == "full" else []
+    await apb_write(dut, 0x00, 3)
+
+    # Find the cycle before both cores execute their write to align APB setup.
+    cores = [dut.dut.cores[core_id].i_femto_bio_core for core_id in range(2)]
+    for _ in range(16):
+        await FallingEdge(dut.clk)
+        if all(core.femto_rinstr.value and not core.femto_rstrb.value and
+               not core.femto_rbusy.value for core in cores):
+            break
+    else:
+        assert False, "The cores did not fetch their first instruction together"
+
+    if host_contends:
+        dut.paddr.value = 0x10
+        dut.psel.value = 1
+        dut.pwrite.value = 1
+        dut.pwdata.value = host_word
+
+    await FallingEdge(dut.clk)
+    assert all(core.femto_rd_write.value for core in cores)
+    if host_contends:
+        dut.penable.value = 1
+        await Timer(1, unit="ns")
+        assert dut.pready.value
+        await RisingEdge(dut.clk)
+        await Timer(1, unit="ns")
+        dut.psel.value = 0
+        dut.penable.value = 0
+        dut.pwrite.value = 0
+        queued.append(host_word)
+
+    if separate_fifos:
+        assert dut.dut.fifos[0].fifo_wr.value == 1
+        assert dut.dut.fifos[1].fifo_wr.value == 1
+    elif scenario == "full":
+        await apb_write(dut, 0x10, host_word)  # A full FIFO discards the host write.
+        assert await apb_read(dut, 0x0C) == len(queued)
+        assert await apb_read(dut, 0x20) == queued.pop(0)
+        await ClockCycles(dut.clk, 4)
+        assert await apb_read(dut, 0x0C) == len(queued) + 1
+
+    await ClockCycles(dut.clk, 4)
+    queued.append(core0_word)
+    if separate_fifos:
+        assert await apb_read(dut, 0x24) == core1_word
+    else:
+        queued.append(core1_word)
+    for value in queued:
+        assert await apb_read(dut, 0x20) == value
+    assert await apb_read(dut, 0x0C) == 0
+
+
+@cocotb.test()
+@cocotb.parametrize(stalled=[False, True])
+async def test_fifo_load_writeback(dut, stalled):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    expected = 0x9234AB78
+    await apb_write(dut, 0x9000, 0x10002803, 2)  # lw x16, 256(x0)
+    await apb_write(dut, 0x9004, 0x0000006F, 2)  # jal x0, 0
+    await apb_write(dut, 0x9100, expected, 2)
+    await apb_write(dut, 0x9104, 0xDEADBEEF, 2)
+    queued = await fill_fifo0(dut) if stalled else []
+    await apb_write(dut, 0x00, 1)
+    await ClockCycles(dut.clk, 16)
+
+    if stalled:
+        # APB replaces the live RAM read data while the loaded word waits for a grant.
+        assert await apb_read(dut, 0x9104, 6) == 0xDEADBEEF
+        assert await apb_read(dut, 0x20) == queued.pop(0)
+        await ClockCycles(dut.clk, 4)
+
+    assert await apb_read(dut, 0x0C) == len(queued) + 1
+    for value in [*queued, expected]:
+        assert await apb_read(dut, 0x20) == value
+    assert await apb_read(dut, 0x0C) == 0
+
+
+@cocotb.test()
+async def test_gpio_and_event_load_writeback(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    program = [
+        0x10002D03,  # lw x26, 256(x0)  GPIO action mask
+        0x10402C03,  # lw x24, 260(x0)  GPIO output enable
+        0x10802A83,  # lw x21, 264(x0)  GPIO output data
+        0x10C02D83,  # lw x27, 268(x0)  Event sensitivity mask
+        0x11002E03,  # lw x28, 272(x0)  Set software events
+        0x11402E83,  # lw x29, 276(x0)  Clear software events
+        0x000D8813,  # mv x16, x27      Read back the event mask via FIFO 0
+        0x000D0893,  # mv x17, x26      Read back the GPIO mask via FIFO 1
+        0x0000006F,  # jal x0, 0
+    ]
+    for index, word in enumerate(program):
+        await apb_write(dut, 0x9000 + 4 * index, word, 2)
+    for index, word in enumerate([0x3, 0x2, 0x2, 0x80, 0x82, 0x02]):
+        await apb_write(dut, 0x9100 + 4 * index, word, 2)
+
+    await apb_write(dut, 0x00, 1)
+    for _ in range(64):
+        await FallingEdge(dut.clk)
+        assert dut.gpio_out.value in (0, 0x2)
+        assert dut.gpio_oe.value in (0, 0x2)
+    assert dut.gpio_out.value == 0x2
+    assert dut.gpio_oe.value == 0x2
+    assert await apb_read(dut, 0x40) & 0x00FFFFFF == 0x80
+    assert await apb_read(dut, 0x20) == 0x80
+    assert await apb_read(dut, 0x24) == 0x3
+
+
+@cocotb.test()
+async def test_fifo_read_broadcast(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    await apb_write(dut, 0x9000, 0x00080893, 2)  # mv x17, x16
+    await apb_write(dut, 0xB000, 0x00080913, 2)  # mv x18, x16
+    for addr in (0x9004, 0xB004):
+        await apb_write(dut, addr, 0x0000006F, 2)  # jal x0, 0
+    await apb_write(dut, 0x10, 0xA5)
+    await apb_write(dut, 0x10, 0x5A)
+    await apb_write(dut, 0x00, 3)
+    await ClockCycles(dut.clk, 16)
+
+    assert await apb_read(dut, 0x0C) == 0x111
+    assert await apb_read(dut, 0x24) == 0xA5
+    assert await apb_read(dut, 0x28) == 0xA5
+    assert await apb_read(dut, 0x20) == 0x5A
     assert await apb_read(dut, 0x0C) == 0
 
 
