@@ -3,8 +3,8 @@
 .section .text,"ax"
 
 _start: 
-   li  a0, 0x2000      # bit mask for pin 13
-   li  a1, 8           # Loop count
+   li  a0, 0x80000000  # bit mask for pin 31
+   li  a1, 500000      # Loop count
    wriomsk a0          # GPIO mask = output pin
    setoe   a0          # pin = output
 1:

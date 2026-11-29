@@ -1,13 +1,15 @@
 TARGET = femto-bio
 TOP = tt_ecp5_wrapper
 
+INITFILE ?= blink.hex
+
 OBJS += tt_wrapper.v spi_apb.v ../src/*.v
 
 all: ${TARGET}.bit
 
 # ABC9 uses a 14 ns pre-route mapping target. The board clock is set in tt-ecp.lpf.
 $(TARGET).ys: $(OBJS) Makefile
-	yosys -p "scratchpad -set abc9.D 14000; synth_ecp5 -top ${TOP} -json $@" -DSYNTH_FPGA $(OBJS) > yosys.log
+	yosys -p "scratchpad -set abc9.D 14000; synth_ecp5 -top ${TOP} -json $@" -DSYNTH_FPGA -DINIT_FILENAME=\"../bioasm/$(INITFILE)\" $(OBJS) > yosys.log
 	@grep Warn yosys.log || true
 	@grep Error yosys.log || true
 	@egrep "[0-9]+ submodules" yosys.log | head -1
@@ -33,9 +35,12 @@ ${TARGET}.svf: ${TARGET}.bit
 prog: ${TARGET}.bit
 	mpremote mount . + exec "import os; os.chdir('/'); import ecp_prog; ecp_prog.execute('/remote/$(TARGET).bit', 25000000)"
 
+run: prog
+	mpremote run test_femto.py
+
 clean:
 	rm -f *.svf *.bit *.config *.ys *.log
 
 yosys: $(TARGET).ys
 
-.PHONY: all prog clean yosys
+.PHONY: all prog run clean yosys

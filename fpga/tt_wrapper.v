@@ -8,7 +8,11 @@
 module tt_ecp5_wrapper (
     input  wire [7:0] ui_in,    // Dedicated inputs
     output wire [7:0] uo_out,   // Dedicated outputs
-    inout  wire [7:0] uio,      // Bidir ios
+    inout  wire [7:4] uio,      // Bidir ios
+    inout  wire       miso,      // SPI interface
+    input  wire       spi_cs_n,
+    input  wire       spi_sck,
+    input  wire       spi_mosi,
     input  wire       clk,
     input  wire       rst_n,
     output wire       led,
@@ -56,15 +60,15 @@ module tt_ecp5_wrapper (
     // Release MISO immediately on CS. The Verilator loop warning is from
     // reading and driving different bits of the same inout vector.
     /* verilator lint_off UNOPTFLAT */
-    assign uio[0] = rst_n && !uio[1] ? spi_miso : 1'bz;
+    assign miso = (rst_n && !spi_cs_n) ? spi_miso : 1'bz;
     /* verilator lint_on UNOPTFLAT */
 
     spi_apb i_spi_apb (
         .clk(clk),
         .rst_n(rst_n),
-        .spi_cs_n(uio[1]),
-        .spi_sck(uio[2]),
-        .spi_mosi(uio[3]),
+        .spi_cs_n(spi_cs_n),
+        .spi_sck(spi_sck),
+        .spi_mosi(spi_mosi),
         .spi_miso(spi_miso),
 
         .paddr(paddr),
