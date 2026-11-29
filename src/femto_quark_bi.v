@@ -296,10 +296,10 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
       jumpToPCplusImm  ? {PCplusImm[PC_WIDTH-1:2],2'b00} :
                          PCplus4;
 
-   assign mem_addr = state[WAIT_INSTR_bit] | state[FETCH_INSTR_bit] |
-                     (state[WAIT_ALU_OR_MEM_bit] & ~isLoad & ~isStore) ? PC  :
-                     state[EXECUTE_bit] & ~isLoad & ~isStore        ? PC_new :
-                                                              loadstore_addr ;
+   // An early instruction fetch keeps its target address while writeback stalls.
+   wire fetch_at_pc = state[WAIT_INSTR_bit] | state[FETCH_INSTR_bit];
+   wire fetch_at_next_pc = (state[EXECUTE_bit] | state[WAIT_ALU_OR_MEM_bit]) & !isMem;
+   assign mem_addr = fetch_at_pc ? PC : fetch_at_next_pc ? PC_new : loadstore_addr;
 
    /***************************************************************************/
    // The value written back to the register file.
@@ -397,7 +397,7 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
 
    // The memory transaction activate signals.
    assign mem_rstrb = (state[EXECUTE_bit] & ~isStore) | state[FETCH_INSTR_bit];
-   assign mem_rinstr = ((state[EXECUTE_bit] | state[WAIT_ALU_OR_MEM_bit]) & ~isStore & ~isLoad) | state[FETCH_INSTR_bit] | state[WAIT_INSTR_bit];
+   assign mem_rinstr = fetch_at_pc | fetch_at_next_pc;
    assign mem_wstrb = state[EXECUTE_bit] & isStore;
 
    // The mask for memory.
@@ -410,7 +410,7 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    wire needToWait = isLoad |
                      isStore  & `NRV_IS_IO_ADDR(mem_addr) ;
 `else
-   wire needToWait = isLoad | isStore | reg_wbusy;
+   wire needToWait = isMem | reg_wbusy;
 `endif
 
    wire rs1_read_reqd = state[WAIT_INSTR_bit] & !mem_rbusy & rs1_id[4] & !(mem_rdata[2] & mem_rdata[4:3] != 2'b00); // !(AUIPC, LUI, JAL)
@@ -457,14 +457,18 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
          end
 
          state[EXECUTE_bit]: begin
-            PC <= PC_new;
+            // Keep the instruction PC available for stalled AUIPC and jump writeback.
+            if (isMem || !needToWait) PC <= PC_new;
             state <= needToWait ? WAIT_ALU_OR_MEM : WAIT_INSTR;
          end
 
          state[WAIT_ALU_OR_MEM_bit]: begin
             if(!mem_rbusy & !mem_wbusy & !reg_wbusy) begin
-               if (isLoad | isStore) state <= FETCH_INSTR;
-               else state <= WAIT_INSTR;
+               if (isMem) state <= FETCH_INSTR;
+               else begin
+                  PC <= PC_new;
+                  state <= WAIT_INSTR;
+               end
             end
          end
 

@@ -251,6 +251,49 @@ async def test_host_event_status(dut):
         assert await apb_read(dut, 0x40) == (empty_events | (0xFFFFFF & ~((1 << (event + 1)) - 1)))
 
 @cocotb.test()
+@cocotb.parametrize(operation=["auipc", "jal", "jalr"], stalled=[False, True])
+async def test_pc_relative_fifo_write(dut, operation, stalled):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    # Instruction encoding, next PC and result for an instruction at 0x04.
+    instruction, next_pc, expected = {
+        "auipc": (0x12345817, 0x08, 0x12345004),  # auipc x16, 0x12345
+        "jal":   (0x00C0086F, 0x10, 0x00000008),  # jal   x16, +12
+        "jalr":  (0x00808867, 0x18, 0x00000008),  # jalr  x16, 8(x1)
+    }[operation]
+    program = [0x0000006F] * 8          # jal x0, 0 (stop in place)
+    program[0] = 0x01000093             # addi x1, x0, 16
+    program[1] = instruction
+    program[next_pc // 4] = 0x05A00893  # addi x17, x0, 0x5a (FIFO 1 marker)
+    for index, word in enumerate(program):
+        await apb_write(dut, 0x9000 + 4 * index, word, 2)
+
+    queued = []
+    if stalled:
+        for value in range(16):
+            await apb_write(dut, 0x10, value)
+            queued.append(value)
+            if await apb_read(dut, 0x40) & (1 << 25):
+                break
+        else:
+            assert False, "FIFO 0 never became full"
+
+    await apb_write(dut, 0x00, 1)
+    await ClockCycles(dut.clk, 32)
+    if stalled:
+        assert await apb_read(dut, 0x0C) == len(queued)
+        assert await apb_read(dut, 0x20) == queued.pop(0)
+        await ClockCycles(dut.clk, 32)
+
+    assert await apb_read(dut, 0x0C) == (1 << 4) + len(queued) + 1
+    assert await apb_read(dut, 0x24) == 0x5A
+    for value in [*queued, expected]:
+        assert await apb_read(dut, 0x20) == value
+    assert await apb_read(dut, 0x0C) == 0
+
+
+@cocotb.test()
 async def test_primes_via_event_fifo(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
