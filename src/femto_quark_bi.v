@@ -61,8 +61,9 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    input  [31:0] rs1_rdata,  // Data returned for source register 1
    input  [31:0] rs2_rdata,  // Data returned for source register 2
    output        rd_write,   // asserted if the destination register is being written
-   output        rs1_read,   // asserted if source register 1 is being read
-   output        rs2_read,   // asserted if source register 2 is being read
+   output        rs1_read,   // high-register source 1 is required
+   output        rs2_read,   // high-register source 2 is required
+   output        read_operands, // capture both operands on this clock edge
    input         reg_wbusy,  // asserted while register write should block
    input         reg_rbusy   // asserted while register read should block
 
@@ -417,28 +418,21 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
    wire needToWait = isMem | reg_wbusy;
 `endif
 
-   wire rs1_read_reqd = state[WAIT_INSTR_bit] & !mem_rbusy & rs1_id[4] & !(mem_rdata[2] & mem_rdata[4:3] != 2'b00); // !(AUIPC, LUI, JAL)
-   wire rs2_read_reqd = state[WAIT_INSTR_bit] & !mem_rbusy & rs2_id[4] & mem_rdata[5] & mem_rdata[3:2] == 2'b00; // Store, ALUreg, Branch
-   reg was_rs1_read;
-   reg was_rs2_read;
+   wire instruction_ready = resetn & state[WAIT_INSTR_bit] & !mem_rbusy;
+   assign rs1_read = instruction_ready & rs1_id[4] & !(mem_rdata[2] & mem_rdata[4:3] != 2'b00); // !(AUIPC, LUI, JAL)
+   assign rs2_read = instruction_ready & rs2_id[4] & mem_rdata[5] & mem_rdata[3:2] == 2'b00; // Store, ALUreg, Branch
+   assign read_operands = instruction_ready & !reg_rbusy;
+
    always @(posedge clk) begin
-      if(!resetn) begin
-         was_rs1_read <= 1'b0;
-         was_rs2_read <= 1'b0;
+      if(!resetn)
          load_write_issued <= 1'b0;
-      end else begin
-         was_rs1_read <= rs1_read_reqd;
-         was_rs2_read <= rs2_read_reqd;
+      else
          load_write_issued <= state[WAIT_ALU_OR_MEM_bit] & (load_write | load_write_issued);
-      end
    end
 
-   assign rs1_read = rs1_read_reqd & ~was_rs1_read;
-   assign rs2_read = rs2_read_reqd & ~was_rs2_read;
    assign rd_write = writeBack & rd_id[4];
 
    // Reuse rs2 to hold a load result across a high-register write stall.
-   wire read_operands = state[WAIT_INSTR_bit] & !mem_rbusy & !reg_rbusy;
    wire save_load = load_write & rd_id[4];
    always @(posedge clk) begin
       if (resetn && (read_operands || save_load))

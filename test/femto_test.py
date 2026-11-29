@@ -56,6 +56,13 @@ async def apb_read(dut, addr, max_delay=1):
     dut.pwrite.value = 0
     return prdata
 
+async def wait_for_value(clk, signal, value):
+    for _ in range(16):
+        await FallingEdge(clk)
+        if signal.value == value:
+            return
+    assert False, f"Timed out waiting for {signal._name} to become {value}"
+
 async def fill_fifo0(dut):
     queued = []
     for value in range(16):
@@ -438,6 +445,129 @@ async def test_fifo_read_broadcast(dut):
     assert await apb_read(dut, 0x24) == 0xA5
     assert await apb_read(dut, 0x28) == 0xA5
     assert await apb_read(dut, 0x20) == 0x5A
+    assert await apb_read(dut, 0x0C) == 0
+
+
+@cocotb.test()
+@cocotb.parametrize(source=[16, 17, 18, 19, 30])
+async def test_apb_read_during_operand_stall(dut, source):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    event_wait = source == 30
+    dest = 16 if source == 19 else (17 if event_wait else source + 1)
+    program = [0x00100D93] if event_wait else []  # addi x27, x0, 1
+    program += [
+        0x13 | (source << 15) | (dest << 7),  # mv dest, source
+        0x0000006F,  # jal x0, 0
+    ]
+    poison = 0x05500013 | (dest << 7)  # addi dest, x0, 0x55
+    for index, word in enumerate(program):
+        await apb_write(dut, 0x9000 + 4 * index, word, 2)
+    await apb_write(dut, 0x9100, poison, 2)
+    await apb_write(dut, 0x00, 1)
+
+    core = dut.dut.cores[0].i_femto_bio_core
+    await wait_for_value(dut.clk, core.femto_reg_rbusy, 1)
+    assert core.femto_rs1_id.value == source
+    assert await apb_read(dut, 0x9100, 6) == poison
+    assert core.femto_rs1_id.value == source
+    await ClockCycles(dut.clk, 4)
+    assert await apb_read(dut, 0x0C) == 0
+
+    if event_wait:
+        await apb_write(dut, 0x38, 1)
+        expected = 0x55000001  # All four FIFOs empty, plus software event 0.
+    else:
+        expected = 0x13579BDF
+        tx_addr = 0x10 + 4 * (source - 16)
+        await apb_write(dut, tx_addr, expected)
+        await apb_write(dut, tx_addr, 0xCAFE)
+    await ClockCycles(dut.clk, 8)
+    assert await apb_read(dut, 0x20 + 4 * (dest - 16)) == expected
+    if not event_wait:
+        assert await apb_read(dut, 0x20 + 4 * (source - 16)) == 0xCAFE
+    assert await apb_read(dut, 0x0C) == 0
+
+
+@cocotb.test()
+@cocotb.parametrize(second_source=[17, 30])
+async def test_apb_read_when_second_operand_becomes_ready(dut, second_source):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    event_wait = second_source == 30
+    program = [0x00100D93] if event_wait else []  # addi x27, x0, 1
+    program += [
+        0x00080933 | (second_source << 20),  # add x18, x16, second_source
+        0x0000006F,  # jal x0, 0
+    ]
+    for index, word in enumerate(program):
+        await apb_write(dut, 0x9000 + 4 * index, word, 2)
+    await apb_write(dut, 0xB000, 0x00100E13 if event_wait else 0x01200893, 2)
+    await apb_write(dut, 0xB004, 0x0000006F, 2)
+    poison = 0x05500913  # addi x18, x0, 0x55
+    await apb_write(dut, 0x9100, poison, 2)
+    await apb_write(dut, 0x10, 0xA5)
+    await apb_write(dut, 0x10, 0x5A)
+    await apb_write(dut, 0x00, 1)
+
+    core = dut.dut.cores[0].i_femto_bio_core
+    producer = dut.dut.cores[1].i_femto_bio_core
+    await wait_for_value(dut.clk, core.femto_reg_rbusy, 1)
+    assert await apb_read(dut, 0x0C) == 2
+    await apb_write(dut, 0x00, 3)
+    await wait_for_value(dut.clk, producer.femto_rd_write, 1)
+
+    # Start APB setup on the edge that the other core supplies the second operand.
+    read = cocotb.start_soon(apb_read(dut, 0x9100, 6))
+    ready_during_apb = False
+    while not read.done():
+        await FallingEdge(dut.clk)
+        if core.femto_rbusy.value:
+            assert core.femto_rs1_id.value == 16
+            assert core.femto_rs2_id.value == second_source
+            assert core.fifo_rd.value == 0
+            if event_wait:
+                ready_during_apb |= bool(int(core.event_flags.value) & 1)
+            else:
+                ready_during_apb |= bool(int(core.fifo_readable.value) & 2)
+    assert await read == poison
+    assert ready_during_apb
+
+    await ClockCycles(dut.clk, 8)
+    # The event word sees FIFO 0 nonempty since it is sampled before the pop.
+    assert await apb_read(dut, 0x28) == 0xA5 + (0x54000001 if event_wait else 0x12)
+    assert await apb_read(dut, 0x20) == 0x5A
+    assert await apb_read(dut, 0x0C) == 0
+
+
+@cocotb.test()
+async def test_apb_read_on_fifo_grant_and_prefetch_completion(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    await apb_write(dut, 0x9000, 0x01100813, 2)  # addi x16, x0, 0x11
+    await apb_write(dut, 0x9004, 0x0000006F, 2)  # jal x0, 0
+    await apb_write(dut, 0xB000, 0x02200813, 2)  # addi x16, x0, 0x22
+    await apb_write(dut, 0xB004, 0x05500893, 2)  # addi x17, x0, 0x55
+    await apb_write(dut, 0xB008, 0x0000006F, 2)
+    poison = 0x06300893  # addi x17, x0, 0x63
+    await apb_write(dut, 0xB100, poison, 2)
+    await apb_write(dut, 0x00, 3)
+
+    core = dut.dut.cores[1].i_femto_bio_core
+    await wait_for_value(dut.clk, core.femto_rd_write, 1)
+    assert core.femto_reg_wbusy.value == 1
+    assert core.femto_rbusy.value == 1
+    await FallingEdge(dut.clk)
+    assert core.femto_rd_write_waiting.value == 1
+    assert core.fifo_wr_grant.value == 1
+    assert core.femto_rbusy.value == 0
+    assert core.femto_rdata.value == 0x05500893
+    assert await apb_read(dut, 0xB100, 6) == poison
+
+    await ClockCycles(dut.clk, 8)
+    assert await apb_read(dut, 0x20) == 0x11
+    assert await apb_read(dut, 0x20) == 0x22
+    assert await apb_read(dut, 0x24) == 0x55
     assert await apb_read(dut, 0x0C) == 0
 
 

@@ -7,6 +7,7 @@ module tb ();
 
     wire rstrb;
     wire rinstr;
+    wire rhold;
 
     wire wstrb;
     wire [3:0] mask;
@@ -19,12 +20,14 @@ module tb ();
 
     wire [31:0] data_in;
     wire [31:0] data_out;
+    wire [31:0] held_data_out;
 
     femto_ram dut (
         .clk(clk),
         .rst_n(rst_n),
         .rstrb(rstrb),
         .rinstr(rinstr),
+        .rhold(rhold),
         .wstrb(wstrb),
         .mask(mask),
         .addr(addr),
@@ -32,7 +35,8 @@ module tb ();
         .rbusy(rbusy),
         .wbusy(wbusy),
         .data_in(data_in),
-        .data_out(data_out)
+        .data_out(data_out),
+        .held_data_out(held_data_out)
     );
 
 endmodule

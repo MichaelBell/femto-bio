@@ -43,6 +43,7 @@ module femto_ram_mux #(parameter RAM_WIDTH=11) (
                     // the data at addr + 4 is cached after this
                     // read completes so it is available for the 
                     // next instruction fetch
+    output ram_rhold,   // Retain CPU read responses across APB accesses
 
     output ram_wstrb,    // High to request a write
     output [3:0] ram_mask,  // Byte-enable mask for writes
@@ -56,7 +57,8 @@ module femto_ram_mux #(parameter RAM_WIDTH=11) (
     input ram_wbusy,      // High while a write is in progress
     
     output [31:0] ram_wdata,
-    input  [31:0] ram_rdata
+    input  [31:0] ram_rdata,
+    input  [31:0] ram_held_rdata
 
 );
 
@@ -109,6 +111,7 @@ module femto_ram_mux #(parameter RAM_WIDTH=11) (
 
     assign ram_rstrb = sel_core ? (core_rstrb | core_rstrb_r) : psel & penable & ~pwrite & ~apb_in_progress;
     assign ram_rinstr = sel_core ? core_rinstr : 1'b0;
+    assign ram_rhold = sel_core;
     assign ram_wstrb = sel_core ? (core_wstrb | core_wstrb_r) : psel & penable & pwrite & ~apb_in_progress;
     assign ram_mask = sel_core ? core_mask : 4'b1111;
     assign ram_addr = sel_core ? core_addr : paddr;
@@ -117,7 +120,7 @@ module femto_ram_mux #(parameter RAM_WIDTH=11) (
 
     assign core_rbusy = sel_core ? ram_rbusy : 1'b1;
     assign core_wbusy = sel_core ? ram_wbusy : 1'b1;
-    assign core_rdata = ram_rdata;
+    assign core_rdata = sel_core ? ram_rdata : ram_held_rdata;
 
     assign pready = sel_core ? 1'b0 : apb_in_progress & !(ram_rbusy | ram_wbusy);
     assign prdata = ram_rdata;

@@ -6,17 +6,11 @@ from cocotb.triggers import ClockCycles, Timer, FallingEdge, RisingEdge
 from cocotb.utils import get_sim_time
 from cocotb.types import LogicArray
 
-@cocotb.test()
-async def test_linear(dut):
-    dut._log.info("Start")
-    
-    clock = Clock(dut.clk, 40, unit="ns")
-    cocotb.start_soon(clock.start())
-
-    # Reset the DUT
+async def reset(dut):
     dut.rst_n.value = 0
     dut.rstrb.value = 0
     dut.rinstr.value = 0
+    dut.rhold.value = 1
     dut.wstrb.value = 0
     dut.mask.value = 0
     dut.data_in.value = 0
@@ -25,6 +19,15 @@ async def test_linear(dut):
     await ClockCycles(dut.clk, 5)
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 1)
+
+
+@cocotb.test()
+async def test_linear(dut):
+    dut._log.info("Start")
+
+    clock = Clock(dut.clk, 40, unit="ns")
+    cocotb.start_soon(clock.start())
+    await reset(dut)
 
     RAM_SIZE = 2**10  # Assuming RAM_BITS=10
 
@@ -177,18 +180,7 @@ async def test_random(dut):
     clock = Clock(dut.clk, 40, unit="ns")
     cocotb.start_soon(clock.start())
 
-    # Reset the DUT
-    dut.rst_n.value = 0
-    dut.rstrb.value = 0
-    dut.rinstr.value = 0
-    dut.wstrb.value = 0
-    dut.mask.value = 0
-    dut.data_in.value = 0
-    dut.addr.value = 0
-    dut.half.value = 0
-    await ClockCycles(dut.clk, 5)
-    dut.rst_n.value = 1
-    await ClockCycles(dut.clk, 1)
+    await reset(dut)
 
     RAM_SIZE = 2**11  # Assuming RAM_WIDTH=11
 
@@ -229,18 +221,7 @@ async def test_prefetch(dut):
     clock = Clock(dut.clk, 40, unit="ns")
     cocotb.start_soon(clock.start())
 
-    # Reset the DUT
-    dut.rst_n.value = 0
-    dut.rstrb.value = 0
-    dut.rinstr.value = 0
-    dut.wstrb.value = 0
-    dut.mask.value = 0
-    dut.data_in.value = 0
-    dut.addr.value = 0
-    dut.half.value = 0
-    await ClockCycles(dut.clk, 5)
-    dut.rst_n.value = 1
-    await ClockCycles(dut.clk, 1)
+    await reset(dut)
 
     RAM_SIZE = 2**11  # Assuming RAM_WIDTH=11
 
@@ -301,24 +282,70 @@ async def test_prefetch(dut):
         await ClockCycles(dut.clk, random.randint(1, 3))
 
 @cocotb.test()
+@cocotb.parametrize(access=["word", "halfword", "prefetch", "cache"])
+async def test_unheld_read(dut, access):
+    cocotb.start_soon(Clock(dut.clk, 40, unit="ns").start())
+    await reset(dut)
+    await FallingEdge(dut.clk)
+
+    held_word, next_word = 0x12345678, 0x9ABCDEF0
+    for addr, word in ((0, held_word), (4, next_word)):
+        dut.addr.value = addr
+        dut.mask.value = 0b1111
+        dut.data_in.value = word
+        dut.wstrb.value = 1
+        await FallingEdge(dut.clk)
+        dut.wstrb.value = 0
+        await FallingEdge(dut.clk)
+
+    instruction = access in ("prefetch", "cache")
+    dut.addr.value = 0
+    dut.rinstr.value = instruction
+    dut.rstrb.value = 1
+    await FallingEdge(dut.clk)
+    dut.rstrb.value = 0
+    await FallingEdge(dut.clk)
+    assert dut.rbusy.value == 0
+    assert dut.data_out.value == held_word
+    await FallingEdge(dut.clk)
+    assert dut.held_data_out.value == held_word
+
+    if instruction:
+        await FallingEdge(dut.clk)  # Prefetched high halfword becomes available.
+        if access == "cache":
+            await FallingEdge(dut.clk)  # The completed word is now cached.
+
+    dut.addr.value = 4
+    dut.rhold.value = 0
+    dut.half.value = access == "halfword"
+    dut.rstrb.value = 1
+    if instruction:
+        await Timer(1, unit="ns")
+    else:
+        await FallingEdge(dut.clk)
+        dut.rstrb.value = 0
+        if access == "word":
+            await FallingEdge(dut.clk)
+        else:
+            await Timer(1, unit="ns")
+
+    assert dut.rbusy.value == 0
+    assert dut.data_out.value == (0xDEF0DEF0 if access == "halfword" else next_word)
+    assert dut.held_data_out.value == held_word
+    await FallingEdge(dut.clk)
+    dut.rstrb.value = 0
+    await Timer(1, unit="ns")
+    assert dut.data_out.value == held_word
+
+
+@cocotb.test()
 async def test_mix(dut):
     dut._log.info("Start")
     
     clock = Clock(dut.clk, 40, unit="ns")
     cocotb.start_soon(clock.start())
 
-    # Reset the DUT
-    dut.rst_n.value = 0
-    dut.rstrb.value = 0
-    dut.rinstr.value = 0
-    dut.wstrb.value = 0
-    dut.mask.value = 0
-    dut.data_in.value = 0
-    dut.addr.value = 0
-    dut.half.value = 0
-    await ClockCycles(dut.clk, 5)
-    dut.rst_n.value = 1
-    await ClockCycles(dut.clk, 1)
+    await reset(dut)
 
     RAM_SIZE = 2**11  # Assuming RAM_WIDTH=11
 

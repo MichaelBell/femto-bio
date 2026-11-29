@@ -140,6 +140,9 @@ module femto_ram #(parameter RAM_WIDTH=11) (
                     // the data at addr + 4 is cached after this
                     // read completes so it is available for the 
                     // next instruction fetch
+    input rhold,    // High to retain the read result after completion.
+                    // If low, data_out returns to the previous held value
+                    // after one clock, unless another read completes.
 
     input wstrb,    // High to request a write
     input [3:0] mask,  // Byte-enable mask for writes
@@ -153,7 +156,8 @@ module femto_ram #(parameter RAM_WIDTH=11) (
     output wbusy,      // High while a write is in progress
     
     input [31:0] data_in,
-    output reg [31:0] data_out
+    output reg [31:0] data_out,
+    output reg [31:0] held_data_out // Last read result retained by rhold
 );
 
     localparam STATE_IDLE               = 3'd0;
@@ -169,9 +173,6 @@ module femto_ram #(parameter RAM_WIDTH=11) (
     reg cache_valid;
     reg [RAM_WIDTH-1:2] cache_addr;
     reg [31:0] cache_data;
-
-    // TODO: Replace with latch
-    reg [31:0] held_data_out;
 
     reg [1:0] ram_wen;
     reg [RAM_WIDTH-2:0] ram_addr;
@@ -277,6 +278,9 @@ module femto_ram #(parameter RAM_WIDTH=11) (
             rstrb_next <= 1'b0;
             wstrb_next <= 1'b0;
 
+            if (rhold && read_complete)
+                held_data_out <= data_out;
+
             case (state)
             STATE_IDLE: begin
                 if (wstrb) begin
@@ -287,7 +291,6 @@ module femto_ram #(parameter RAM_WIDTH=11) (
                         state <= STATE_WRITE_HIGH;
                     end
                 end else if (cache_hit) begin
-                    held_data_out <= cache_data;
                     if (rinstr) begin
                         state <= STATE_PREFETCH_LOW;
                         cache_addr <= next_cache_addr;
@@ -303,7 +306,6 @@ module femto_ram #(parameter RAM_WIDTH=11) (
             end
             STATE_READ_LOW: begin
                 if (half) begin
-                    held_data_out <= {ram_data_out, ram_data_out};
                     state <= STATE_IDLE;
                 end else begin
                     read_low_data <= ram_data_out;
@@ -311,7 +313,6 @@ module femto_ram #(parameter RAM_WIDTH=11) (
                 end
             end
             STATE_READ_HIGH: begin
-                held_data_out <= {ram_data_out, read_low_data};
                 if (rinstr) begin
                     state <= STATE_PREFETCH_LOW;
                 end else begin
@@ -334,7 +335,6 @@ module femto_ram #(parameter RAM_WIDTH=11) (
                 cache_valid <= 1'b1;
                 cache_data[31:16] <= ram_data_out;
                 if (prefetch_hit) begin
-                    held_data_out <= {ram_data_out, cache_data[15:0]};
                     if (rinstr) begin
                         state <= STATE_PREFETCH_LOW;
                         cache_addr <= next_cache_addr;

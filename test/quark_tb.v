@@ -26,6 +26,7 @@ module tb ();
    wire        rd_write;   // asserted if the destination register is being written
    wire        rs1_read;   // asserted if source register 1 is being read
    wire        rs2_read;   // asserted if source register 2 is being read
+   wire        read_operands;
    wire         reg_wbusy;  // asserted while register write should block
    wire         reg_rbusy;   // asserted while register read should block
     
@@ -54,6 +55,7 @@ module tb ();
         .rd_write(rd_write),
         .rs1_read(rs1_read),
         .rs2_read(rs2_read),
+        .read_operands(read_operands),
         .reg_wbusy(reg_wbusy),
         .reg_rbusy(reg_rbusy)
     );
