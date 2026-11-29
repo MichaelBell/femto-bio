@@ -572,6 +572,119 @@ async def test_apb_read_on_fifo_grant_and_prefetch_completion(dut):
 
 
 @cocotb.test()
+@cocotb.parametrize(scenario=["fetch", "fifo_read", "fifo_write", "quantum", "word_store"])
+async def test_core_disable_reset(dut, scenario):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    target_pc = 0x40
+    target_instruction = {
+        "fetch":      0x0000006F,  # jal x0, 0
+        "fifo_read":  0x00080913,  # mv x18, x16
+        "fifo_write": 0x05500813,  # addi x16, x0, 0x55
+        "quantum":    0x00000A13,  # mv x20, x0
+        "word_store": 0x10102023,  # sw x1, 256(x0)
+    }[scenario]
+    program = [
+        0x05A00893,  # addi x17, x0, 0x5a (boot marker in FIFO 1)
+        0x00100D13,  # addi x26, x0, 1 (GPIO mask)
+        0x00200D93,  # addi x27, x0, 2 (event mask)
+        0x00100C13,  # addi x24, x0, 1 (GPIO output enable)
+        0x00100A93,  # addi x21, x0, 1 (GPIO output data)
+        0x112230B7,  # lui x1, 0x11223
+        0x34408093,  # addi x1, x1, 0x344
+        0x0240006F,  # jal x0, +36 (uncached target at 0x40)
+    ]
+    for index, word in enumerate(program):
+        await apb_write(dut, 0x9000 + 4 * index, word, 2)
+    await apb_write(dut, 0x9000 + target_pc, target_instruction, 2)
+    await apb_write(dut, 0x9004 + target_pc, 0x0000006F, 2)  # jal x0, 0
+    await apb_write(dut, 0x9100, 0xFEEDCAFE, 2)
+    queued = await fill_fifo0(dut) if scenario == "fifo_write" else []
+    await apb_write(dut, 0x1C, 0x12345678)  # Shared FIFO 3
+    await apb_write(dut, 0x38, 0x80)  # Shared event
+    await apb_write(dut, 0x50, 0x04000000)  # Keep the quantum wait blocked
+    await apb_write(dut, 0x00, 1)
+
+    core = dut.dut.cores[0].i_femto_bio_core
+    cpu = core.i_femtorv
+    for _ in range(64):
+        await FallingEdge(dut.clk)
+        if scenario == "fetch":
+            ready = core.femto_rstrb.value and core.femto_addr.value == target_pc
+        elif scenario == "word_store":
+            ready = (cpu.PC.value == target_pc and core.femto_rbusy.value and
+                     not core.femto_rstrb.value)
+        elif scenario == "fifo_read":
+            ready = core.femto_reg_rbusy.value
+        else:
+            ready = core.femto_rd_write_waiting.value
+        if ready:
+            break
+    else:
+        assert False, f"Core did not reach the {scenario} disable point"
+
+    assert cpu.PC.value != 0
+    assert core.clk_count.value != 0
+    assert core.gpio_action_mask.value == 1
+    assert core.event_mask.value == 2
+    assert dut.gpio_out.value == dut.gpio_oe.value == 1
+    await apb_write(dut, 0x00, 0)
+    assert core.core_enable.value == 0
+
+    if scenario == "word_store":
+        assert core.femto_wstrb.value == 1
+        await ClockCycles(dut.clk, 2)
+        await Timer(1, unit="ns")
+        # The re-enable transfer completes four clocks after the clear.
+        enable = cocotb.start_soon(apb_write(dut, 0x00, 1))
+        await RisingEdge(dut.clk)
+        await Timer(1, unit="ns")
+        assert cpu.PC.value != 0  # The upper halfword just committed.
+        await enable
+    else:
+        if scenario == "fetch":
+            assert core.femto_rinstr.value == 1
+        elif scenario == "quantum":
+            assert core.quantum.value == 0
+        await RisingEdge(dut.clk)
+        await Timer(1, unit="ns")
+
+    assert cpu.PC.value == 0
+    assert core.clk_count.value == 0
+    assert core.gpio_action_mask.value == 0
+    assert core.event_mask.value == 0
+    assert core.femto_rd_write_waiting.value == 0
+    assert dut.gpio_out.value == dut.gpio_oe.value == 1
+
+    ram_read = cocotb.start_soon(apb_read(dut, 0x9100, 6))
+    if scenario != "word_store":
+        await wait_for_value(dut.clk, core.i_femtoram_mux.sel_core, 0)
+        assert core.femto_rst_n.value == 0  # APB owns RAM while the core is disabled.
+    assert await ram_read == (0x11223344 if scenario == "word_store" else 0xFEEDCAFE)
+    assert await apb_read(dut, 0x40) & 0xFFFFFF == 0x80
+    assert await apb_read(dut, 0x2C) == 0x12345678
+
+    if scenario != "word_store":
+        assert await apb_read(dut, 0x0C) == (1 << 4) + len(queued)
+        for word in queued:
+            assert await apb_read(dut, 0x20) == word
+        assert await apb_read(dut, 0x0C) == 1 << 4
+        if scenario == "fifo_read":
+            await apb_write(dut, 0x10, 0xA5)
+            assert await apb_read(dut, 0x0C) == 0x11
+        await apb_write(dut, 0x00, 1)
+
+    await ClockCycles(dut.clk, 16)
+    assert (await apb_read(dut, 0x0C) >> 4) & 0xF == 2
+    assert await apb_read(dut, 0x24) == 0x5A  # Original boot marker survived.
+    assert await apb_read(dut, 0x24) == 0x5A  # Restart executed at PC 0.
+    if scenario == "fifo_read":
+        await wait_for_value(dut.clk, core.fifo_readable, 0b0100)
+        assert await apb_read(dut, 0x28) == 0xA5
+
+
+@cocotb.test()
 async def test_primes_via_event_fifo(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 

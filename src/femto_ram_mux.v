@@ -119,7 +119,7 @@ module femto_ram_mux #(parameter RAM_WIDTH=11) (
     assign ram_wdata = sel_core ? core_wdata : pwdata;
 
     assign core_rbusy = sel_core ? ram_rbusy : 1'b1;
-    assign core_wbusy = sel_core ? ram_wbusy : 1'b1;
+    assign core_wbusy = sel_core ? ram_wbusy : 1'b0;
     assign core_rdata = sel_core ? ram_rdata : ram_held_rdata;
 
     assign pready = sel_core ? 1'b0 : apb_in_progress & !(ram_rbusy | ram_wbusy);

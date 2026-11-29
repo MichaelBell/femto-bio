@@ -43,6 +43,14 @@ The IO core is based on RV32E, using a heavily modified FemtoRV quark bicycle co
 
 Event status bits 31-24 are not configurable as in Baochip BIO, they flag FIFO full (31, 29, 27, 25) and empty (30, 28, 26, 24) for FIFOs 3-0.
 
+## Core disable
+
+A BIO core is reset when the enable bit is cleared.  This resets PC and the cycle count to 0, and clears GPIO and event masks.  Regular CPU registers are not necessarily cleared.
+
+The program memory, and the FIFO and GPIO state that is shared between the cores are not reset when cores are disabled.
+
+Pending register writes may be interrupted when a core is disabled, pending stores complete before the core is disabled.  This means you should wait for a minimum of 4 cycles between disabling a core and re-enabling it.
+
 # Credits
 
 [bunnie](https://github.com/bunnie) for the original BIO implementation.  The [original implementation](https://github.com/baochip/baochip-1x/tree/main/rtl/modules/bio_bdma/rtl) has been used for inspiration, and in a few cases copied directly (modules where this happened retain their copyright notice).

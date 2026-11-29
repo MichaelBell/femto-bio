@@ -98,9 +98,11 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
     reg [31:0] gpio_action_mask;
     reg [31:0] event_mask;
 
+    wire femto_rst_n = rst_n & (core_enable || femto_wbusy);
+
     FemtoRV32 #(.PC_WIDTH(RAM_WIDTH)) i_femtorv(
         .clk(clk),
-        .resetn(rst_n & core_enable),
+        .resetn(femto_rst_n),
 
         .mem_addr({unused_femto_addr_hi, femto_addr}),
         .mem_wdata(femto_wdata),
@@ -188,7 +190,7 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
 
     reg [29:0] clk_count;
     always @(posedge clk) begin
-        if (!rst_n)
+        if (!femto_rst_n)
             clk_count <= 30'b0;
         else if (core_enable)
             clk_count <= clk_count + 1;
@@ -249,7 +251,7 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
     assign fifo_wdata = femto_rd_wdata;
 
     always @(posedge clk) begin
-        if (!rst_n)
+        if (!femto_rst_n)
             femto_rd_write_waiting <= 1'b0;
         else
             femto_rd_write_waiting <= rd_write_in_progress && femto_reg_wbusy;
@@ -259,7 +261,7 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
     wire [31:0] masked_gpio_clear = ~femto_rd_wdata & gpio_action_mask;
 
     always @(posedge clk) begin
-        if (!rst_n) begin
+        if (!femto_rst_n) begin
             gpio_action_mask <= 32'b0;
             event_mask <= 32'b0;
         end
