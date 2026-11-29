@@ -432,10 +432,12 @@ async def test_random_instructions_low_regs(dut):
         model.state.pc.set((model.state.pc.unsigned() + 4) & PC_MASK)
 
 @cocotb.test()
-async def test_load_store(dut):
+@cocotb.parametrize(rd=[x1, x16])
+async def test_load_store(dut, rd):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
 
     await reset(dut)
+    reg_file_we = dut.dut.i_reg_file.we
 
     cases = [
         (InstructionLW, 280, 0xF, 0, 0x12345678, 0x12345678),
@@ -447,7 +449,7 @@ async def test_load_store(dut):
         (InstructionLBU, 302, 0x4, 1, 0x12FEDCAB, 0x000000FE),
     ]
     for index, (instruction, addr, mask, half, data, expected) in enumerate(cases):
-        dut.mem_rdata.value = instruction(x16, x0, addr).encode()
+        dut.mem_rdata.value = instruction(rd, x0, addr).encode()
         # The first fetch has already started during reset.
         await ClockCycles(dut.clk, 1 if index == 0 else 2)
         await Timer(1, unit="ns")
@@ -457,20 +459,35 @@ async def test_load_store(dut):
         assert dut.mem_mask.value == mask
         assert dut.mem_half.value == half
         assert dut.rd_write.value == 0
+        assert reg_file_we.value == 0
 
         dut.mem_rbusy.value = 1
-        await ClockCycles(dut.clk, 2)
-        await Timer(1, unit="ns")
-        assert dut.rd_write.value == 0
+        for _ in range(2):
+            await ClockCycles(dut.clk, 1)
+            await Timer(1, unit="ns")
+            assert dut.rd_write.value == 0
+            assert reg_file_we.value == 0
         dut.mem_rdata.value = data
         dut.mem_rbusy.value = 0
+        dut.mem_wbusy.value = 1  # Keep the core in the wait state after writeback.
         await Timer(1, unit="ns")
         assert dut.rd_wdata.value == expected
-        assert dut.rd_write.value == 1
+        assert dut.rd_write.value == int(rd >= 16)
+        assert reg_file_we.value == int(rd < 16)
 
         await ClockCycles(dut.clk, 1)
+        dut.mem_rdata.value = 0xDEADBEEF
         await Timer(1, unit="ns")
         assert dut.rd_write.value == 0
+        assert reg_file_we.value == 0
+        if rd < 16:
+            assert dut.dut.i_reg_file.registerFile[rd].value == expected
+        else:
+            assert dut.rd_wdata.value == expected
+
+        dut.mem_wbusy.value = 0
+        await ClockCycles(dut.clk, 1)
+        await Timer(1, unit="ns")
         assert dut.mem_rstrb.value == 1
         assert dut.mem_rinstr.value == 1
 
