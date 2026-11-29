@@ -42,3 +42,10 @@ The IO core is based on RV32E, using a heavily modified FemtoRV quark bicycle co
 | QDIV3    | 0x5C (RW) | Quantum divider for BIO core 3. Bits 31-16 are the integer part, 15-8 are fractional. 7-0 are unused. |
 
 Event status bits 31-24 are not configurable as in Baochip BIO, they flag FIFO full (31, 29, 27, 25) and empty (30, 28, 26, 24) for FIFOs 3-0.
+
+# Credits
+
+[bunnie](https://github.com/bunnie) for the original BIO implementation.  The [original implementation](https://github.com/baochip/baochip-1x/tree/main/rtl/modules/bio_bdma/rtl) has been used for inspiration, and in a few cases copied directly (modules where this happened retain their copyright notice).
+[Bruno Levy](https://github.com/BrunoLevy/) for the original FemtoRV implmentation and great learning materials.
+
+Codex has also been used to review and make fixes to the implementation, and to write tests.  The majority of the implementation is hand authored by [Mike Bell](https://github.com/MichaelBell/).
