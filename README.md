@@ -4,7 +4,7 @@ This is an implementation similar to the [Baochip BIO](https://www.bunniestudios
 
 The idea is to make something small that is suitable for integration with a larger core on modest FPGAs or open source silicon processes (e.g. gf180mcu).
 
-## Functionality
+## Overview
 
 The BIO core is a small RISC-V core with a small dedicated RAM for instructions and local data.  Configuration registers and the instruction RAM are accessible through an APB interface.
 
@@ -43,6 +43,14 @@ The IO core is based on RV32E, using a heavily modified FemtoRV quark bicycle co
 
 Event status bits 31-24 are not configurable as in Baochip BIO, they flag FIFO full (31, 29, 27, 25) and empty (30, 28, 26, 24) for FIFOs 3-0.
 
+## APB memory map
+
+Each present core has an 8 KiB program RAM window starting at `0x8000 + 0x2000 * core_id`. If the configured RAM is smaller than 8 KiB, its contents repeat throughout the window. For example, the default 2 KiB RAM repeats four times per core.
+
+Accesses to unlisted register addresses, or registers and RAM windows for absent cores complete with `PREADY` and `PSLVERR` high.
+
+Reads of mapped write-only registers return zero and writes to mapped read-only registers are ignored. These accesses complete successfully.
+
 ## Core disable
 
 A BIO core is reset when the enable bit is cleared.  This resets PC and the cycle count to 0, and clears GPIO and event masks.  Regular CPU registers are not necessarily cleared.
@@ -50,6 +58,10 @@ A BIO core is reset when the enable bit is cleared.  This resets PC and the cycl
 The program memory, and the FIFO and GPIO state that is shared between the cores are not reset when cores are disabled.
 
 Pending register writes may be interrupted when a core is disabled, pending stores complete before the core is disabled.  This means you should wait for a minimum of 4 cycles between disabling a core and re-enabling it.
+
+## GPIO
+
+The GPIO behaviour is limited to simply setting output and output enable.  More advanced control such as inversion, as well as synchronization of the inputs with the clock, is expected to be done outside of this implementation, as they can be shared with other hardware peripherals.  The relevant registers in the original BIO are not implemented.
 
 # Credits
 

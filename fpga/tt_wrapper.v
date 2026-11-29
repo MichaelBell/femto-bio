@@ -61,7 +61,8 @@ module tt_ecp5_wrapper (
         .pwrite(pwrite),
         .pwdata(pwdata),
         .prdata(prdata),
-        .pready(pready)
+        .pready(pready),
+        .pslverr()
     );
 
     assign an_out = gpio_out[29:24];

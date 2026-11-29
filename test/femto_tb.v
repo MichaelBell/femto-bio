@@ -20,6 +20,7 @@ module tb ();
     wire [31:0] pwdata;
     wire [31:0] prdata;
     wire pready;
+    wire pslverr;
     
     femto_bio dut (
         .clk(clk),
@@ -33,7 +34,8 @@ module tb ();
         .pwrite(pwrite),
         .pwdata(pwdata),
         .prdata(prdata),
-        .pready(pready)
+        .pready(pready),
+        .pslverr(pslverr)
     );
 
 endmodule

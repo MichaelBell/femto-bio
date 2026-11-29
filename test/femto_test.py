@@ -32,6 +32,7 @@ async def apb_write(dut, addr, data, max_delay=1):
         await Timer(1, unit="ns")
         delay_count += 1
     assert dut.pready.value
+    assert dut.pslverr.value == 0
     dut.psel.value = 0
     dut.penable.value = 0
     dut.pwrite.value = 0
@@ -51,6 +52,7 @@ async def apb_read(dut, addr, max_delay=1):
         prdata = dut.prdata.value.to_unsigned()
         delay_count += 1
     assert dut.pready.value
+    assert dut.pslverr.value == 0
     dut.psel.value = 0
     dut.penable.value = 0
     dut.pwrite.value = 0
@@ -123,7 +125,7 @@ async def test_start(dut):
         assert dut.gpio_out.value == 0
 
     # Edit program on core 1 so it toggles pin 12
-    await apb_write(dut, 0xb000, 0x00001537, 2)
+    await apb_write(dut, 0xa000, 0x00001537, 2)
 
     # Enable core 1
     await apb_write(dut, 0x0, 0x2)
@@ -185,8 +187,8 @@ async def test_mem_access(dut):
     await apb_write(dut, 0x3c, 0xFFF)
     assert await apb_read(dut, 0x40) == 0x55000000
 
-    await apb_write(dut, 0x9100, 0x12345678, 2)
-    assert await apb_read(dut, 0x9100, 3) == 0x12345678
+    await apb_write(dut, 0x8100, 0x12345678, 2)
+    assert await apb_read(dut, 0x8100, 3) == 0x12345678
 
     # Start program
     await apb_write(dut, 0x0, 0x1)
@@ -201,7 +203,7 @@ async def test_mem_access(dut):
 
     for _ in range(10):
         # Check access still works while program is running
-        addr = random.randint(0x9100, 0x93FC) & ~0x3  # Align to word boundary
+        addr = random.randint(0x8100, 0x83FC) & ~0x3  # Align to word boundary
         data = random.randint(0, 0xFFFFFFFF)
         await apb_write(dut, addr, data, 6)
 
@@ -220,6 +222,71 @@ async def test_mem_access(dut):
                 break
         else:
             assert False, "Timeout waiting for gpio_out to become 0"
+
+@cocotb.test()
+async def test_apb_address_errors(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    config_word = 0x08000280
+    ram_size = config_word >> 16
+    ram_addr = 0x8100
+    ram_word = 0x12345678
+    updated_word = 0xABCDEF01
+    transfers = [
+        # Each entry gives the address, optional write data, and expected read
+        # data. A missing expected value denotes an unimplemented address.
+        (ram_addr, ram_word, 0),
+        (ram_addr + ram_size, None, ram_word),  # RAM repeats across the 8 KiB window
+        (ram_addr + 2 * ram_size, None, ram_word),
+        (ram_addr + 3 * ram_size, updated_word, 0),
+        (0xC000, None, None),  # Absent core 2 RAM
+        (0xC100, 0xFFFFFFFF, None),
+        (ram_addr, None, updated_word),
+        (0x0004, 0xFFFFFFFF, 0),  # Writes to this mapped read-only register are ignored
+        (0x0008, None, None),  # Unlisted global register
+        (0x0008, 0xFFFFFFFF, None),
+        (0x0004, None, config_word),
+        (0x0038, None, 0),  # Mapped write-only register
+        (0x0054, 0x00234500, 0),
+        (0x0058, None, None),  # Absent core 2 divider
+        (0x0058, 0xFFFFFFFF, None),
+        (0x0054, None, 0x00234500),
+    ]
+
+    dut.psel.value = 1
+    for addr, write_data, expected in transfers:
+        dut.paddr.value = addr
+        dut.penable.value = 0
+        dut.pwrite.value = write_data is not None
+        dut.pwdata.value = write_data if write_data is not None else 0
+        await Timer(1, unit="ns")
+        assert dut.pslverr.value == 0, f"Error during setup for {addr:#06x}"
+        await RisingEdge(dut.clk)
+        dut.penable.value = 1
+
+        for wait_cycles in range(6):
+            await FallingEdge(dut.clk)
+            if dut.pready.value:
+                break
+            assert dut.pslverr.value == 0, f"Error before ready for {addr:#06x}"
+        else:
+            assert False, f"APB access to {addr:#06x} did not complete"
+
+        assert dut.pslverr.value == (expected is None), f"Unexpected response for {addr:#06x}"
+        if expected is None:
+            assert wait_cycles == 0, f"Error response was delayed for {addr:#06x}"
+        if write_data is None:
+            assert dut.prdata.value == (expected if expected is not None else 0)
+        await RisingEdge(dut.clk)
+
+    dut.psel.value = 0
+    dut.paddr.value = 0xC000
+    await FallingEdge(dut.clk)
+    assert dut.pslverr.value == 0
+    assert dut.pready.value == 0
+    dut.penable.value = 0
+
 
 @cocotb.test()
 async def test_host_event_status(dut):
@@ -283,7 +350,7 @@ async def test_pc_relative_fifo_write(dut, operation, stalled):
     program[1] = instruction
     program[next_pc // 4] = 0x05A00893  # addi x17, x0, 0x5a (FIFO 1 marker)
     for index, word in enumerate(program):
-        await apb_write(dut, 0x9000 + 4 * index, word, 2)
+        await apb_write(dut, 0x8000 + 4 * index, word, 2)
 
     queued = await fill_fifo0(dut) if stalled else []
 
@@ -310,9 +377,9 @@ async def test_fifo_write_arbitration(dut, scenario):
     separate_fifos = scenario == "different_fifos"
     host_contends = scenario == "host_and_cores"
     core0_word, core1_word, host_word = 0x11, 0x12345000, 0x33
-    await apb_write(dut, 0x9000, 0x01100813, 2)  # addi x16, x0, 0x11
-    await apb_write(dut, 0xB000, 0x12345817 | (separate_fifos << 7), 2)  # auipc x16 or x17
-    for addr in (0x9004, 0xB004):
+    await apb_write(dut, 0x8000, 0x01100813, 2)  # addi x16, x0, 0x11
+    await apb_write(dut, 0xA000, 0x12345817 | (separate_fifos << 7), 2)  # auipc x16 or x17
+    for addr in (0x8004, 0xA004):
         await apb_write(dut, addr, 0x0000006F, 2)  # jal x0, 0
     queued = await fill_fifo0(dut) if scenario == "full" else []
     await apb_write(dut, 0x00, 3)
@@ -374,17 +441,17 @@ async def test_fifo_load_writeback(dut, stalled):
     await reset(dut)
 
     expected = 0x9234AB78
-    await apb_write(dut, 0x9000, 0x10002803, 2)  # lw x16, 256(x0)
-    await apb_write(dut, 0x9004, 0x0000006F, 2)  # jal x0, 0
-    await apb_write(dut, 0x9100, expected, 2)
-    await apb_write(dut, 0x9104, 0xDEADBEEF, 2)
+    await apb_write(dut, 0x8000, 0x10002803, 2)  # lw x16, 256(x0)
+    await apb_write(dut, 0x8004, 0x0000006F, 2)  # jal x0, 0
+    await apb_write(dut, 0x8100, expected, 2)
+    await apb_write(dut, 0x8104, 0xDEADBEEF, 2)
     queued = await fill_fifo0(dut) if stalled else []
     await apb_write(dut, 0x00, 1)
     await ClockCycles(dut.clk, 16)
 
     if stalled:
         # APB replaces the live RAM read data while the loaded word waits for a grant.
-        assert await apb_read(dut, 0x9104, 6) == 0xDEADBEEF
+        assert await apb_read(dut, 0x8104, 6) == 0xDEADBEEF
         assert await apb_read(dut, 0x20) == queued.pop(0)
         await ClockCycles(dut.clk, 4)
 
@@ -411,9 +478,9 @@ async def test_gpio_and_event_load_writeback(dut):
         0x0000006F,  # jal x0, 0
     ]
     for index, word in enumerate(program):
-        await apb_write(dut, 0x9000 + 4 * index, word, 2)
+        await apb_write(dut, 0x8000 + 4 * index, word, 2)
     for index, word in enumerate([0x3, 0x2, 0x2, 0x80, 0x82, 0x02]):
-        await apb_write(dut, 0x9100 + 4 * index, word, 2)
+        await apb_write(dut, 0x8100 + 4 * index, word, 2)
 
     await apb_write(dut, 0x00, 1)
     for _ in range(64):
@@ -432,9 +499,9 @@ async def test_fifo_read_broadcast(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     await reset(dut)
 
-    await apb_write(dut, 0x9000, 0x00080893, 2)  # mv x17, x16
-    await apb_write(dut, 0xB000, 0x00080913, 2)  # mv x18, x16
-    for addr in (0x9004, 0xB004):
+    await apb_write(dut, 0x8000, 0x00080893, 2)  # mv x17, x16
+    await apb_write(dut, 0xA000, 0x00080913, 2)  # mv x18, x16
+    for addr in (0x8004, 0xA004):
         await apb_write(dut, addr, 0x0000006F, 2)  # jal x0, 0
     await apb_write(dut, 0x10, 0xA5)
     await apb_write(dut, 0x10, 0x5A)
@@ -462,14 +529,14 @@ async def test_apb_read_during_operand_stall(dut, source):
     ]
     poison = 0x05500013 | (dest << 7)  # addi dest, x0, 0x55
     for index, word in enumerate(program):
-        await apb_write(dut, 0x9000 + 4 * index, word, 2)
-    await apb_write(dut, 0x9100, poison, 2)
+        await apb_write(dut, 0x8000 + 4 * index, word, 2)
+    await apb_write(dut, 0x8100, poison, 2)
     await apb_write(dut, 0x00, 1)
 
     core = dut.dut.cores[0].i_femto_bio_core
     await wait_for_value(dut.clk, core.femto_reg_rbusy, 1)
     assert core.femto_rs1_id.value == source
-    assert await apb_read(dut, 0x9100, 6) == poison
+    assert await apb_read(dut, 0x8100, 6) == poison
     assert core.femto_rs1_id.value == source
     await ClockCycles(dut.clk, 4)
     assert await apb_read(dut, 0x0C) == 0
@@ -501,11 +568,11 @@ async def test_apb_read_when_second_operand_becomes_ready(dut, second_source):
         0x0000006F,  # jal x0, 0
     ]
     for index, word in enumerate(program):
-        await apb_write(dut, 0x9000 + 4 * index, word, 2)
-    await apb_write(dut, 0xB000, 0x00100E13 if event_wait else 0x01200893, 2)
-    await apb_write(dut, 0xB004, 0x0000006F, 2)
+        await apb_write(dut, 0x8000 + 4 * index, word, 2)
+    await apb_write(dut, 0xA000, 0x00100E13 if event_wait else 0x01200893, 2)
+    await apb_write(dut, 0xA004, 0x0000006F, 2)
     poison = 0x05500913  # addi x18, x0, 0x55
-    await apb_write(dut, 0x9100, poison, 2)
+    await apb_write(dut, 0x8100, poison, 2)
     await apb_write(dut, 0x10, 0xA5)
     await apb_write(dut, 0x10, 0x5A)
     await apb_write(dut, 0x00, 1)
@@ -518,7 +585,7 @@ async def test_apb_read_when_second_operand_becomes_ready(dut, second_source):
     await wait_for_value(dut.clk, producer.femto_rd_write, 1)
 
     # Start APB setup on the edge that the other core supplies the second operand.
-    read = cocotb.start_soon(apb_read(dut, 0x9100, 6))
+    read = cocotb.start_soon(apb_read(dut, 0x8100, 6))
     ready_during_apb = False
     while not read.done():
         await FallingEdge(dut.clk)
@@ -544,13 +611,13 @@ async def test_apb_read_when_second_operand_becomes_ready(dut, second_source):
 async def test_apb_read_on_fifo_grant_and_prefetch_completion(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     await reset(dut)
-    await apb_write(dut, 0x9000, 0x01100813, 2)  # addi x16, x0, 0x11
-    await apb_write(dut, 0x9004, 0x0000006F, 2)  # jal x0, 0
-    await apb_write(dut, 0xB000, 0x02200813, 2)  # addi x16, x0, 0x22
-    await apb_write(dut, 0xB004, 0x05500893, 2)  # addi x17, x0, 0x55
-    await apb_write(dut, 0xB008, 0x0000006F, 2)
+    await apb_write(dut, 0x8000, 0x01100813, 2)  # addi x16, x0, 0x11
+    await apb_write(dut, 0x8004, 0x0000006F, 2)  # jal x0, 0
+    await apb_write(dut, 0xA000, 0x02200813, 2)  # addi x16, x0, 0x22
+    await apb_write(dut, 0xA004, 0x05500893, 2)  # addi x17, x0, 0x55
+    await apb_write(dut, 0xA008, 0x0000006F, 2)
     poison = 0x06300893  # addi x17, x0, 0x63
-    await apb_write(dut, 0xB100, poison, 2)
+    await apb_write(dut, 0xA100, poison, 2)
     await apb_write(dut, 0x00, 3)
 
     core = dut.dut.cores[1].i_femto_bio_core
@@ -562,7 +629,7 @@ async def test_apb_read_on_fifo_grant_and_prefetch_completion(dut):
     assert core.fifo_wr_grant.value == 1
     assert core.femto_rbusy.value == 0
     assert core.femto_rdata.value == 0x05500893
-    assert await apb_read(dut, 0xB100, 6) == poison
+    assert await apb_read(dut, 0xA100, 6) == poison
 
     await ClockCycles(dut.clk, 8)
     assert await apb_read(dut, 0x20) == 0x11
@@ -596,10 +663,10 @@ async def test_core_disable_reset(dut, scenario):
         0x0240006F,  # jal x0, +36 (uncached target at 0x40)
     ]
     for index, word in enumerate(program):
-        await apb_write(dut, 0x9000 + 4 * index, word, 2)
-    await apb_write(dut, 0x9000 + target_pc, target_instruction, 2)
-    await apb_write(dut, 0x9004 + target_pc, 0x0000006F, 2)  # jal x0, 0
-    await apb_write(dut, 0x9100, 0xFEEDCAFE, 2)
+        await apb_write(dut, 0x8000 + 4 * index, word, 2)
+    await apb_write(dut, 0x8000 + target_pc, target_instruction, 2)
+    await apb_write(dut, 0x8004 + target_pc, 0x0000006F, 2)  # jal x0, 0
+    await apb_write(dut, 0x8100, 0xFEEDCAFE, 2)
     queued = await fill_fifo0(dut) if scenario == "fifo_write" else []
     await apb_write(dut, 0x1C, 0x12345678)  # Shared FIFO 3
     await apb_write(dut, 0x38, 0x80)  # Shared event
@@ -657,7 +724,7 @@ async def test_core_disable_reset(dut, scenario):
     assert core.femto_rd_write_waiting.value == 0
     assert dut.gpio_out.value == dut.gpio_oe.value == 1
 
-    ram_read = cocotb.start_soon(apb_read(dut, 0x9100, 6))
+    ram_read = cocotb.start_soon(apb_read(dut, 0x8100, 6))
     if scenario != "word_store":
         await wait_for_value(dut.clk, core.i_femtoram_mux.sel_core, 0)
         assert core.femto_rst_n.value == 0  # APB owns RAM while the core is disabled.
@@ -692,8 +759,8 @@ async def test_primes_via_event_fifo(dut):
 
     # Core 0 generates primes on FIFO 1. Core 1 forwards one value to FIFO 2
     # for each event 1 notification from the host.
-    await load_program(dut, 0x9000, "../bioasm/primes.hex")
-    await load_program(dut, 0xB000, "../bioasm/event.hex")
+    await load_program(dut, 0x8000, "../bioasm/primes.hex")
+    await load_program(dut, 0xA000, "../bioasm/event.hex")
     await apb_write(dut, 0x0, 0x3)
 
     # Generate an independent reference list for comparison.
@@ -768,7 +835,7 @@ async def test_uart_tx_program(dut):
     await reset(dut)
 
     # Load UART TX program into core 0
-    await load_program(dut, 0x9000, "../bioasm/uart_tx.hex")
+    await load_program(dut, 0x8000, "../bioasm/uart_tx.hex")
 
     # Set quantum for core 0 to 115200 baud assuming 50MHz clock
     await apb_write(dut, 0x50, ((50_000_000 * 256) // 115200) << 8)
@@ -806,8 +873,8 @@ async def test_primes_to_uart(dut):
 
     # Core 0 generates primes into FIFO 1; core 1 converts FIFO values to
     # decimal and sends them on UART TX (GPIO 3).
-    await load_program(dut, 0x9000, "../bioasm/primes.hex")
-    await load_program(dut, 0xB000, "../bioasm/uart_tx_numbers.hex")
+    await load_program(dut, 0x8000, "../bioasm/primes.hex")
+    await load_program(dut, 0xA000, "../bioasm/uart_tx_numbers.hex")
 
     # Set core 1's quantum for 115200 baud at a 50 MHz clock.
     await apb_write(dut, 0x54, ((50_000_000 * 256) // 115200) << 8)
@@ -871,7 +938,7 @@ async def test_uart_rx_program(dut):
     await reset(dut)
 
     # Load UART RX program into core 0
-    await load_program(dut, 0x9000, "../bioasm/uart_rx.hex")
+    await load_program(dut, 0x8000, "../bioasm/uart_rx.hex")
 
     # Set quantum for core 0 to 115200 baud assuming 50MHz clock
     await apb_write(dut, 0x50, ((50_000_000 * 256) // (115200 * 5)) << 8)

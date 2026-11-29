@@ -134,7 +134,7 @@ module femto_bio_core #(parameter RAM_WIDTH=11, CORE_ID=0) (
         .rst_n(rst_n),
 
         .paddr(paddr[RAM_WIDTH-1:0]),
-        .psel(psel & paddr[12]),
+        .psel(psel),
         .penable(penable),
         .pwrite(pwrite),
         .pwdata(pwdata),

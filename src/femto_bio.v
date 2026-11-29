@@ -8,14 +8,10 @@
 
 // APB peripheral address map
 // 0x0000 - 0x7FFF: Global Config
-// 0x8000 - 0x8FFF: Core 0 config
-// 0x9000 - 0x9FFF: Core 0 memory
-// 0xA000 - 0xAFFF: Core 1 config
-// 0xB000 - 0xBFFF: Core 1 memory
-// 0xC000 - 0xCFFF: Core 2 config
-// 0xD000 - 0xDFFF: Core 2 memory
-// 0xE000 - 0xEFFF: Core 3 config
-// 0xF000 - 0xFFFF: Core 3 memory
+// 0x8000 - 0x9FFF: Core 0 program RAM
+// 0xA000 - 0xBFFF: Core 1 program RAM
+// 0xC000 - 0xDFFF: Core 2 program RAM
+// 0xE000 - 0xFFFF: Core 3 program RAM
 
 module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     `ifdef USE_POWER_PINS_FOR_RAM
@@ -30,14 +26,15 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     output reg [31:0] gpio_oe,
     input  [31:0] gpio_in,
 
-    // APB interface for configuration
+    // APB interface for configuration and program RAM
     input  [15:0] paddr,
     input         psel,
     input         penable,
     input         pwrite,
     input  [31:0] pwdata,
     output [31:0] prdata,
-    output        pready
+    output        pready,
+    output        pslverr
 );
 
     wire [31:0] prdata_core [NUM_CORES-1:0];
@@ -79,6 +76,7 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     wire [23:0] host_event_clr;
 
     wire quantum [NUM_CORES-1:0];
+    wire [NUM_CORES-1:0] qdiv_addr;
     wire set_qdiv [NUM_CORES-1:0];
     wire [23:0] div_out [NUM_CORES-1:0];
 
@@ -199,8 +197,9 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     end
 
     reg config_addr;
-    wire config_write = config_addr & psel & penable & pwrite;
-    wire config_read = config_addr & psel & penable & ~pwrite;
+    wire apb_access = psel & penable;
+    wire config_write = config_addr & apb_access & pwrite;
+    wire config_read = config_addr & apb_access & ~pwrite;
     
     generate
         for(k = 0; k < 4; k = k + 1) begin: fifos
@@ -238,6 +237,7 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
     endgenerate
 
     reg [31:0] prdata_config;
+    reg config_implemented;
     reg [NUM_CORES-1:0] core_addr;
     always @(posedge clk) begin
         if (~rst_n)
@@ -246,14 +246,14 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
             config_addr <= ~paddr[15];
     end
 
-    reg [31:0] prdata_r;
-    assign pready = config_addr ? psel & penable :
-                    |(core_addr & pready_core);
-    assign prdata = prdata_r;
+    wire ram_selected = |core_addr;
+    assign pready = apb_access & (~ram_selected | (|(core_addr & pready_core)));
+    assign pslverr = apb_access & ~(ram_selected | (config_addr & config_implemented));
 
     wire [15:0] ram_size = 1 << RAM_WIDTH;
     wire [7:0] num_cores = NUM_CORES[7:0];
     always @(*) begin
+        config_implemented = 1'b1;
         case (paddr[14:0])
             /* verilator lint_off WIDTHEXPAND */
             15'h0000: prdata_config = core_enable;  // ctrl
@@ -265,14 +265,18 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
             15'h0028: prdata_config = fifo_rdata[2];
             15'h002c: prdata_config = fifo_rdata[3];
             15'h0040: prdata_config = event_flags;  // event status
-            default: prdata_config = 32'b0;
+            // Write-only FIFO and event registers read as zero.
+            15'h0010, 15'h0014, 15'h0018, 15'h001c,
+            15'h0038, 15'h003c: prdata_config = 32'b0;
+            default: begin
+                prdata_config = 32'b0;
+                config_implemented = |qdiv_addr;
+            end
         endcase
 
-        /* verilator lint_off WIDTHEXPAND */
         for (i = 0; i < NUM_CORES; i = i + 1)
-            if (paddr[14:0] == 15'h0050 + (4 * i))
+            if (qdiv_addr[i])
                 prdata_config = {div_out[i], 8'b0};
-        /* verilator lint_on WIDTHEXPAND */
     end
 
     reg [31:0] prdata_from_cores;
@@ -284,19 +288,15 @@ module femto_bio #(parameter RAM_WIDTH=11, parameter integer NUM_CORES=2) (
         end
     end
 
-    always @(*) begin
-        if (config_addr)
-            prdata_r = prdata_config;
-        else 
-            prdata_r = prdata_from_cores;
-    end
+    assign prdata = config_addr ? prdata_config : prdata_from_cores;
 
     generate
         for(k = 0; k < NUM_CORES; k = k + 1) begin: core_apb_wiring
 
         assign core_sel[k] = paddr[15] & (paddr[14:13] == k);
 
-        assign set_qdiv[k] = config_write & (paddr[14:0] == 15'h0050 + (4 * k));
+        assign qdiv_addr[k] = paddr[14:0] == 15'h0050 + (4 * k);
+        assign set_qdiv[k] = config_write & qdiv_addr[k];
 
         always @(posedge clk) begin
             if (~rst_n)
