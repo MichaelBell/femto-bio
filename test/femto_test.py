@@ -65,6 +65,15 @@ async def wait_for_value(clk, signal, value, cycles=16):
             return
     assert False, f"Timed out waiting for {signal._name} to become {value}"
 
+async def read_fifo_when_ready(dut, fifo, description):
+    for _ in range(256):
+        levels = await apb_read(dut, 0x0C)
+        if (levels >> (4 * fifo)) & 0xF:
+            return await apb_read(dut, 0x20 + 4 * fifo)
+    status = await apb_read(dut, 0x40)
+    assert False, (f"Timed out waiting for {description} in FIFO {fifo}: "
+                   f"FLEVEL={levels:#06x}, EVENT_STATUS={status:#010x}")
+
 async def fill_fifo0(dut):
     queued = []
     for value in range(16):
@@ -882,9 +891,10 @@ async def test_primes_via_event_fifo(dut):
         else:
             assert False, f"Timeout waiting for prime {index + 1} in FIFO 2"
 
-        # Ensure that one event = one item in FIFO 2        
+        # Check again after giving any duplicate time to reach FIFO 2.
         await ClockCycles(dut.clk, 100)
-        assert ((levels >> 8) & 0xF) == 1
+        levels = await apb_read(dut, 0x0C)
+        assert (levels >> 8) & 0xF == 1, f"Prime {index + 1}: FLEVEL={levels:#06x}"
 
         actual = int(await apb_read(dut, 0x28))
         assert actual == expected, f"Prime {index + 1}: expected {expected}, got {actual}"
@@ -897,6 +907,101 @@ async def test_primes_via_event_fifo(dut):
                 break
         else:
             assert False, f"Timeout waiting for event 1 to clear after prime {index + 1}"
+
+
+@cocotb.test()
+@cocotb.parametrize(first_core=[0, 1])
+async def test_multicore_event_request_reply(dut, first_core):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+
+    request_event = 1 << 0
+    unrelated_event = 1 << 2
+    done_event = 1 << 3
+    await load_program(dut, 0x8000, "../bioasm/event_request.hex")
+    await load_program(dut, 0xA000, "../bioasm/event_reply.hex")
+    await apb_write(dut, 0x38, unrelated_event)
+    await apb_write(dut, 0x00, 1 << first_core)
+
+    # The requester can post before the receiver starts. The receiver can also
+    # reach its event wait before there is a request. Neither waits on bit 2.
+    core = dut.dut.cores[first_core].i_femto_bio_core
+    await wait_for_value(dut.clk, core.femto_reg_rbusy, 1, cycles=128)
+    await ClockCycles(dut.clk, 16)
+    assert core.femto_rs1_id.value == 30 and core.femto_reg_rbusy.value == 1
+    pending_request = request_event if first_core == 0 else 0
+    assert await apb_read(dut, 0x0C) == (1 if first_core == 0 else 0)
+    assert (await apb_read(dut, 0x40)) & 0xFFFFFF == unrelated_event | pending_request
+    await apb_write(dut, 0x00, 0x3)
+
+    # Both cores own the handshake from this point. The host only collects replies.
+    for sequence in range(64):
+        for _ in range(128):
+            levels = await apb_read(dut, 0x0C)
+            if (levels >> 4) & 0xF:
+                break
+        else:
+            status = await apb_read(dut, 0x40)
+            assert False, (f"Timeout waiting for reply {sequence}: "
+                           f"FLEVEL={levels:#06x}, EVENT_STATUS={status:#010x}")
+        expected = (0x13570000 | sequence) ^ 0xA5A55A5A
+        actual = await apb_read(dut, 0x24)
+        assert actual == expected, f"Reply {sequence}: expected {expected:#010x}, got {actual:#010x}"
+
+    # DONE follows the requester's final ACK clear.
+    for _ in range(128):
+        status = await apb_read(dut, 0x40)
+        if status & done_event:
+            break
+    else:
+        levels = await apb_read(dut, 0x0C)
+        assert False, (f"Timeout waiting for DONE after 64 replies: "
+                       f"FLEVEL={levels:#06x}, EVENT_STATUS={status:#010x}")
+
+    assert await apb_read(dut, 0x0C) == 0
+    assert status == 0x55000000 | unrelated_event | done_event
+
+
+@cocotb.test()
+@cocotb.parametrize(producer_first=[False, True])
+async def test_multicore_fifo_backpressure(dut, producer_first):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    await reset(dut)
+    await load_program(dut, 0x8000, "../bioasm/fifo_producer.hex")
+    await load_program(dut, 0xA000, "../bioasm/fifo_relay.hex")
+    await apb_write(dut, 0x38, 1)  # Let the producer run as soon as it is enabled.
+
+    producer = dut.dut.cores[0].i_femto_bio_core
+    relay = dut.dut.cores[1].i_femto_bio_core
+    if producer_first:
+        await apb_write(dut, 0x00, 0x1)
+        await wait_for_value(dut.clk, producer.femto_rd_write_waiting, 1, cycles=256)
+        assert producer.fifo_wr_req.value == 0b0001
+        assert (await apb_read(dut, 0x40)) & (1 << 25)  # FIFO 0 full
+    else:
+        await apb_write(dut, 0x00, 0x2)
+        await wait_for_value(dut.clk, relay.femto_reg_rbusy, 1, cycles=64)
+        assert relay.femto_rs1_id.value == 16
+        assert await apb_read(dut, 0x0C) == 0
+    await apb_write(dut, 0x00, 0x3)
+
+    # Hold off APB reads until the relay has popped its next input and is
+    # blocked writing that word. The held write must not pop another input.
+    await wait_for_value(dut.clk, relay.femto_rd_write_waiting, 1, cycles=512)
+    assert (await apb_read(dut, 0x40)) & (1 << 27)  # FIFO 1 full
+    for _ in range(16):
+        await FallingEdge(dut.clk)
+        assert relay.fifo_wr_req.value == 0b0010
+        assert relay.fifo_rd.value == 0
+
+    for sequence in range(32):
+        expected = 0x13500000 | sequence
+        actual = await read_fifo_when_ready(dut, 1, f"burst word {sequence}")
+        assert actual == expected, f"Burst word {sequence}: expected {expected:#010x}, got {actual:#010x}"
+
+    await ClockCycles(dut.clk, 16)
+    assert await apb_read(dut, 0x0C) == 0
+    assert await apb_read(dut, 0x40) == 0x55000001
 
 
 async def expect_byte(dut, uart_byte, tx_pin=None, bit_time=8680):

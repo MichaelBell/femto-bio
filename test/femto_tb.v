@@ -1,6 +1,10 @@
 `default_nettype none
 
-module tb #(parameter integer NUM_CORES=2, RAM_WIDTH=11) ();
+`ifndef FEMTO_TB_NUM_CORES
+`define FEMTO_TB_NUM_CORES 2
+`endif
+
+module tb #(parameter integer NUM_CORES=`FEMTO_TB_NUM_CORES, RAM_WIDTH=11) ();
 
     wire clk;
     wire rst_n;
