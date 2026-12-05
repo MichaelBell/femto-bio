@@ -446,6 +446,7 @@ module FemtoRV32 #(parameter PC_WIDTH=11) (
          state      <= WAIT_ALU_OR_MEM; // Just waiting for !mem_wbusy
          PC         <= RESET_ADDR[PC_WIDTH-1:0];
          instr      <= 30'b01000;  // Dummy store to force transition through FETCH_INSTR
+         rs1        <= 32'b0;      // Define the ALU address while the core is held in reset
       end else begin
 
       // See note [1] at the end of this file.
