@@ -99,6 +99,7 @@ The default FPGA bitstream preloads `blink`. At startup, blink waits for two wor
 # Credits
 
 [bunnie](https://github.com/bunnie) for the original BIO implementation.  The [original implementation](https://github.com/baochip/baochip-1x/tree/main/rtl/modules/bio_bdma/rtl) has been used for inspiration, and in a few cases copied directly (modules where this happened retain their copyright notice).
+
 [Bruno Levy](https://github.com/BrunoLevy/) for the original FemtoRV implmentation and great learning materials.
 
 Codex has also been used to review and make fixes to the implementation, and to write tests.  The majority of the implementation is hand authored by [Mike Bell](https://github.com/MichaelBell/).
